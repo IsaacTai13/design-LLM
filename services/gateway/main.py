@@ -2,21 +2,26 @@
 
 Request path for POST /v1/chat (fixed order, see docs/ARCHITECTURE.md):
   0. X-API-Key -> KeyStore.identify, max_tokens in 1..256, input tokens <= limit
-  1. RateLimiter.check     (hook - receives the ApiKeyIdentity and input tokens)
-  2. SafetyFilter.input    (Strategy - Noop or naive keyword filter)
+  1. SafetyFilter.input    (Strategy - Noop or naive keyword filter)
+  2. RateLimiter.check     (hook - receives the ApiKeyIdentity and input tokens),
+     then Admission.acquire (bounded slots + queue -> Ticket)
   3. Stream from llama-server over the internal ALB (always streamed upstream,
      so time-to-first-token is measured even for non-streaming clients)
   4. SafetyFilter.output   (checked as text accumulates)
   5. Emit metrics (CloudWatch Embedded Metric Format on stdout)
 
 Rejections use error_response(ErrorCode): 401 invalid_api_key, 400 context_overflow,
-429 rate_limited (per-key token quota, fixed 60 s windows, see QuotaLedger).
+429 rate_limited (per-key token quota, fixed 60 s windows, see QuotaLedger),
+503 overloaded (GATEWAY_SLOTS busy and MAX_QUEUE waiting, or no slot within
+QUEUE_WAIT_MS, see Admission). Ticket.close() is the one place a slot is
+released and quota is settled.
 
 The API is stateless: the client sends the full conversation each time, the
 same way the real Claude Messages API works. A conversation store is a
 student extension, not part of the core.
 """
 import asyncio
+import dataclasses
 import enum
 import hashlib
 import json
@@ -45,6 +50,9 @@ class Settings:
     max_tokens_limit: int = 256
     max_input_tokens: int = 1536
     quota_tokens_per_min: int = 10000
+    gateway_slots: int = 4
+    max_queue: int = 4
+    queue_wait_ms: int = 500
 
 
 def load_settings() -> Settings:
@@ -57,16 +65,19 @@ def load_settings() -> Settings:
         api_keys_file=os.environ.get("API_KEYS_FILE", ""),
         token_counter=counter,
         quota_tokens_per_min=_positive_int_env("QUOTA_TOKENS_PER_MIN", Settings.quota_tokens_per_min),
+        gateway_slots=_positive_int_env("GATEWAY_SLOTS", Settings.gateway_slots),
+        max_queue=_positive_int_env("MAX_QUEUE", Settings.max_queue, minimum=0),
+        queue_wait_ms=_positive_int_env("QUEUE_WAIT_MS", Settings.queue_wait_ms, minimum=0),
     )
 
 
-def _positive_int_env(name: str, default: int) -> int:
+def _positive_int_env(name: str, default: int, minimum: int = 1) -> int:
     raw = os.environ.get(name, "").strip()
     if not raw:
         return default
     value = int(raw)
-    if value <= 0:
-        raise ValueError("{} must be a positive integer".format(name))
+    if value < minimum:
+        raise ValueError("{} must be an integer >= {}".format(name, minimum))
     return value
 
 
@@ -304,18 +315,126 @@ class QuotaRateLimiter(RateLimiter):
         return self.ledger.reserve(identity, req.max_tokens, input_tokens)
 
 
-def close_reservation(gw: "GatewayState", identity: ApiKeyIdentity,
-                      reservation: Optional[Reservation], output_tokens: Optional[int]) -> None:
-    """The one place a reservation ends; call it from a finally block.
+# ----------------------------------------------------------------------------
+# Admission: bounded slots + bounded queue (only writer of busy/queued/slots)
+# ----------------------------------------------------------------------------
+class Overloaded(Exception):
+    """No slot within QUEUE_WAIT_MS, or the queue is full (-> 503 overloaded)."""
 
-    output_tokens=None means nothing was produced for the user (upstream
-    failure, input blocked): the whole reservation goes back."""
-    if reservation is None:
-        return
-    if output_tokens is None:
-        gw.ledger.refund_all(identity, reservation)
-    else:
-        gw.ledger.settle(identity, reservation, output_tokens)
+    def __init__(self, reason: str):  # 'queue_full' | 'queue_timeout'
+        super().__init__(reason)
+        self.reason = reason
+
+
+class Outcome(enum.Enum):
+    """How an admitted (or rejected) request ended; Ticket.close() settles by it."""
+    COMPLETED = "completed"                      # settle(output_tokens)
+    CLIENT_DISCONNECTED = "client_disconnected"  # settle(tokens_received)
+    UPSTREAM_FAILED = "upstream_failed"          # refund_all (the default)
+    REJECTED_QUEUE_FULL = "rejected_queue_full"  # refund_all, no slot held
+    REJECTED_QUEUE_TIMEOUT = "rejected_queue_timeout"
+
+
+@dataclass(frozen=True)
+class AdmissionSnapshot:
+    busy: int
+    queued: int
+    gateway_slots: int
+    max_queue: int
+    queue_wait_ms: int
+
+
+class Ticket:
+    """One request's hold on a slot and its quota reservation.
+
+    Handler code only sets outcome / tokens_received / output_tokens.
+    close() is the single place a slot is released and quota is settled."""
+
+    def __init__(self, admission: "Admission", identity: ApiKeyIdentity, reservation: Optional[Reservation]):
+        self._admission = admission
+        self.identity = identity
+        self.reservation = reservation
+        self.outcome = Outcome.UPSTREAM_FAILED
+        self.tokens_received = 0
+        self.output_tokens: Optional[int] = None
+        self.holds_slot = False
+        self.closed = False
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        adm = self._admission
+        try:
+            if self.reservation is not None:
+                if self.outcome is Outcome.COMPLETED:
+                    adm.ledger.settle(self.identity, self.reservation, self.output_tokens or 0)
+                elif self.outcome is Outcome.CLIENT_DISCONNECTED:
+                    adm.ledger.settle(self.identity, self.reservation, self.tokens_received)
+                else:
+                    adm.ledger.refund_all(self.identity, self.reservation)
+        finally:
+            if self.holds_slot:
+                self.holds_slot = False
+                adm.busy -= 1
+                adm.slots.release()
+
+    async def __aenter__(self) -> "Ticket":
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        self.close()
+
+    async def wrap(self, agen):
+        """Stream agen's items; whatever ends the stream closes the ticket."""
+        try:
+            async for item in agen:
+                yield item
+        finally:
+            try:
+                await agen.aclose()
+            finally:
+                self.close()
+
+
+class Admission:
+    """GATEWAY_SLOTS requests at once, up to MAX_QUEUE more wait QUEUE_WAIT_MS."""
+
+    def __init__(self, settings: Settings, ledger: QuotaLedger):
+        self.settings = settings
+        self.ledger = ledger
+        self.slots = asyncio.Semaphore(settings.gateway_slots)
+        self.busy = 0
+        self.queued = 0
+
+    async def acquire(self, identity: ApiKeyIdentity, reservation: Optional[Reservation]) -> Ticket:
+        """Return a Ticket holding a slot, or refund and raise Overloaded."""
+        ticket = Ticket(self, identity, reservation)
+        try:
+            if self.slots.locked():
+                if self.queued >= self.settings.max_queue:
+                    ticket.outcome = Outcome.REJECTED_QUEUE_FULL
+                    raise Overloaded("queue_full")
+                self.queued += 1
+                try:
+                    await asyncio.wait_for(self.slots.acquire(), self.settings.queue_wait_ms / 1000)
+                except asyncio.TimeoutError:
+                    ticket.outcome = Outcome.REJECTED_QUEUE_TIMEOUT
+                    raise Overloaded("queue_timeout")
+                finally:
+                    self.queued -= 1
+            else:
+                await self.slots.acquire()
+            self.busy += 1
+            ticket.holds_slot = True
+        except BaseException:
+            ticket.close()  # refunds; no slot was taken
+            raise
+        return ticket
+
+    def snapshot(self) -> AdmissionSnapshot:
+        return AdmissionSnapshot(self.busy, self.queued, self.settings.gateway_slots,
+                                 self.settings.max_queue, self.settings.queue_wait_ms)
 
 
 # ----------------------------------------------------------------------------
@@ -513,6 +632,7 @@ class GatewayState:
     limiter: RateLimiter
     clock: Callable[[], float]
     ledger: QuotaLedger
+    admission: "Admission"
 
 
 def build_state(settings: Settings, *, clock=time.time, count_tokens=None, limiter=None) -> GatewayState:
@@ -528,6 +648,7 @@ def build_state(settings: Settings, *, clock=time.time, count_tokens=None, limit
         limiter=limiter if limiter is not None else QuotaRateLimiter(ledger),
         clock=clock,
         ledger=ledger,
+        admission=Admission(settings, ledger),
     )
 
 
@@ -618,6 +739,8 @@ async def generate(req: ChatRequest, stats: dict):
         raise UpstreamError(503, "inference unreachable: {}".format(type(exc).__name__))
     except httpx.TimeoutException as exc:
         raise UpstreamError(504, "inference timeout: {}".format(type(exc).__name__))
+    except httpx.HTTPError as exc:  # e.g. the connection broke mid-stream
+        raise UpstreamError(502, "inference stream broke: {}".format(type(exc).__name__))
     finally:
         stats["output_tokens"] = exact_tokens if exact_tokens is not None else chunk_tokens
 
@@ -677,20 +800,28 @@ async def chat(req: ChatRequest, request: Request):
     if input_tokens > gw.settings.max_input_tokens:
         return error_response(ErrorCode.CONTEXT_OVERFLOW)
 
-    # 1. Per-key quota: reserve max_tokens + input_tokens, or 429
+    # 1. Input safety (before quota, so a blocked input never reserves anything)
+    reason = safety.check_input([m.model_dump() for m in req.messages])
+    if reason:
+        emit_metrics(SafetyBlocks=1)
+        log(event="safety_block", stage="input", user_id=identity.user, reason=reason)
+        return JSONResponse({"error": "blocked", "reason": reason}, status_code=400)
+
+    # 2. Per-key quota: reserve max_tokens + input_tokens, or 429
     try:
         reservation = await gw.limiter.check(req, identity, input_tokens)
     except RateLimited:
         log(event="rate_limited", user_id=identity.user, key_id=identity.key_id)
         return error_response(ErrorCode.RATE_LIMITED)
 
-    # 2. Input safety
-    reason = safety.check_input([m.model_dump() for m in req.messages])
-    if reason:
-        close_reservation(gw, identity, reservation, None)
-        emit_metrics(SafetyBlocks=1)
-        log(event="safety_block", stage="input", user_id=identity.user, reason=reason)
-        return JSONResponse({"error": "blocked", "reason": reason}, status_code=400)
+    # 3. A slot, or 503 overloaded (queue full / waited QUEUE_WAIT_MS); the
+    #    reservation is refunded by the rejected ticket. For stream=true this
+    #    happens before any response header is sent.
+    try:
+        ticket = await gw.admission.acquire(identity, reservation)
+    except Overloaded as exc:
+        log(event="overloaded", reason=exc.reason, user_id=identity.user, key_id=identity.key_id)
+        return error_response(ErrorCode.OVERLOADED)
 
     stats = {
         "start": time.time(),
@@ -702,29 +833,28 @@ async def chat(req: ChatRequest, request: Request):
     }
 
     if req.stream:
-        return StreamingResponse(
-            stream_events(req, stats, gw, identity, reservation), media_type="text/event-stream"
-        )
+        return StreamingResponse(ticket.wrap(stream_events(req, stats, ticket)), media_type="text/event-stream")
 
     # Non-streaming: collect everything, then answer. Note that NO bytes reach
     # the client (or the ALB) until generation finishes. See Break Scenario C.
-    status = 200
     parts = []
     blocked = None
-    produced = None  # output tokens to settle; None refunds the whole reservation
-    try:
-        async for kind, value in generate(req, stats):
-            if kind == "delta":
-                parts.append(value)
-            elif kind == "blocked":
-                blocked = value
-        produced = stats["output_tokens"]
-    except UpstreamError as exc:
-        status = exc.status
-        finish_metrics(stats, status)
-        return JSONResponse({"error": "upstream", "detail": exc.message}, status_code=status)
-    finally:
-        close_reservation(gw, identity, reservation, produced)
+    async with ticket:  # leaving it releases the slot and settles by ticket.outcome
+        try:
+            async for kind, value in generate(req, stats):
+                if kind == "delta":
+                    parts.append(value)
+                    ticket.tokens_received += 1
+                elif kind == "blocked":
+                    blocked = value
+        except UpstreamError as exc:
+            finish_metrics(stats, exc.status)
+            return JSONResponse({"error": "upstream", "detail": exc.message}, status_code=exc.status)
+        except asyncio.CancelledError:
+            ticket.outcome = Outcome.CLIENT_DISCONNECTED
+            raise
+        ticket.output_tokens = stats["output_tokens"]
+        ticket.outcome = Outcome.COMPLETED
 
     if blocked:
         emit_metrics(SafetyBlocks=1)
@@ -732,7 +862,7 @@ async def chat(req: ChatRequest, request: Request):
         finish_metrics(stats, 200)
         return {"text": "I can't share that.", "blocked": True, **public_stats(stats)}
 
-    finish_metrics(stats, status)
+    finish_metrics(stats, 200)
     return {"text": "".join(parts), "blocked": False, **public_stats(stats)}
 
 
@@ -750,28 +880,34 @@ def sse(obj: dict) -> str:
     return "data: {}\n\n".format(json.dumps(obj))
 
 
-async def stream_events(req: ChatRequest, stats: dict, gw: GatewayState,
-                        identity: ApiKeyIdentity, reservation: Optional[Reservation]):
+async def stream_events(req: ChatRequest, stats: dict, ticket: Ticket):
+    """SSE events; sets ticket.outcome, Ticket.wrap closes the ticket afterwards."""
     status = 200
     try:
         async for kind, value in generate(req, stats):
             if kind == "delta":
+                ticket.tokens_received += 1
                 yield sse({"type": "delta", "text": value})
             elif kind == "blocked":
                 # The tokens before this point were ALREADY sent to the client.
                 # Streaming and output filtering pull in opposite directions.
                 emit_metrics(SafetyBlocks=1)
                 log(event="safety_block", stage="output_stream", user_id=stats["user_id"], reason=value)
+                ticket.output_tokens = ticket.tokens_received
+                ticket.outcome = Outcome.COMPLETED
                 yield sse({"type": "error", "error": "blocked", "reason": value})
                 return
+        ticket.output_tokens = stats["output_tokens"]
+        ticket.outcome = Outcome.COMPLETED
     except UpstreamError as exc:
-        status = exc.status
+        status = exc.status  # outcome stays UPSTREAM_FAILED: the whole reservation goes back
         yield sse({"type": "error", "error": "upstream", "status": exc.status, "detail": exc.message})
+    except (GeneratorExit, asyncio.CancelledError):
+        if ticket.outcome is not Outcome.COMPLETED:
+            ticket.outcome = Outcome.CLIENT_DISCONNECTED
+        raise
     finally:
         finish_metrics(stats, status)
-        # Upstream failure refunds everything; completion, output block or a
-        # client hang-up settles on the tokens produced so far.
-        close_reservation(gw, identity, reservation, stats["output_tokens"] if status == 200 else None)
     yield sse({"type": "done", **public_stats(stats)})
 
 
@@ -805,6 +941,7 @@ async def debug_config(request: Request):
         "max_tokens_limit": settings.max_tokens_limit,
         "max_input_tokens": settings.max_input_tokens,
         "quota_tokens_per_min": settings.quota_tokens_per_min,
+        **dataclasses.asdict(request.app.state.gw.admission.snapshot()),
         "api_keys_loaded": len(request.app.state.gw.keys),
         "inference_read_timeout_s": INFERENCE_READ_TIMEOUT_S,
         "safety_mode": SAFETY_MODE,

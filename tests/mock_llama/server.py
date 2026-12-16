@@ -7,6 +7,7 @@ on the last JSON chunk), GET /slots, GET /metrics, POST /tokenize, GET /health.
 import json
 import select
 import socket
+import struct
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -115,7 +116,15 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
+        breaking = ctl.take_break()
         for i in range(n):
+            if i == first_batch and breaking:
+                # reset (RST), as a broken connection does; a clean close would read as a normal end of body
+                self.wfile.flush()
+                self.close_connection = True
+                self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                self.connection.close()
+                return False
             if i == first_batch and hold_after is not None and cfg["mode"] == "hold":
                 if not ctl.take_permit(self._peer_gone):
                     return False

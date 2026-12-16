@@ -22,7 +22,7 @@ or sleeping. Only one gateway process is supported (no shared store).
 - After the request, `settle(identity, reservation, output_tokens)` charges `input + output` and
   gives back the rest; `refund_all` gives everything back (upstream failure, input safety block).
   Both do nothing if the reservation's window has ended, so they never change a new window.
-- Both calls live only in `close_reservation()`, called from `finally` blocks in `chat()` (JSON)
+- (Superseded by ADR 0004: both calls now live only in `Ticket.close()`.) Both calls lived only in `close_reservation()`, called from `finally` blocks in `chat()` (JSON)
   and `stream_events()` (SSE), so the queue feature can move it whole into its ticket close.
 - The clock and the token counter are parameters of `build_state()`. The default clock is now
   `time.time` (was `time.monotonic`) so windows line up with wall-clock minutes.

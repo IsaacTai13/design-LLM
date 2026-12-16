@@ -20,7 +20,10 @@ This folder is also reachable as `docs/skills/verify-design-llm` (a link).
 - Per-key quota: each key may use `QUOTA_TOKENS_PER_MIN` tokens (default 10000; a key's
   `tokens_per_minute` overrides it) per 60-second fixed window; over it gives 429
   `{"error":"rate_limited"}`. See `features/per-key-quota.md`.
-- Not available yet: queue limit (503).
+- Slot and queue limit: `GATEWAY_SLOTS` (default 4) requests run at once, up to `MAX_QUEUE`
+  (default 4) wait at most `QUEUE_WAIT_MS` (default 500); otherwise 503 `{"error":"overloaded"}`.
+  See `features/queue-limit.md`.
+- Not available yet: cancelling the model request when a client hangs up mid-answer.
 
 ## Launch
 
@@ -70,15 +73,17 @@ instead of the built-in estimate.
 ## Evidence
 
 Text only (an HTTP API, nothing to screenshot): keep `<run>/smoke.txt` (requests and
-responses), `<run>/urls.txt` when you used `serve_with_mock.py`, and pytest's printed summary.
-Everything goes inside `<run>`.
+responses), `<run>/urls.txt` when you used `serve_with_mock.py`, and pytest's printed summary
+(add `--junitxml=<run>/<name>.xml` to keep it as a file). Everything goes inside `<run>`.
 
 ## Cleanup
 
-`smoke.py` stops what it starts. `serve_with_mock.py` stops after `--seconds` (or Ctrl-C).
+`smoke.py` stops what it starts. `serve_with_mock.py` stops after `--seconds`, or at once when you run
+`python3 docs/skills/verify-llm-architect/scripts/stop_server.py <run>` (same `<run>`), or on Ctrl-C.
 Keep `<run>`.
 
 ## Helpers
 
 - `docs/skills/verify-llm-architect/scripts/smoke.py <run>` — one-shot JSON + SSE + 401 + 400 (max_tokens 0/257/1000) + 200 (max_tokens 1/256) + body user_id ignored check, exit 0 on pass.
 - `docs/skills/verify-llm-architect/scripts/serve_with_mock.py <run> [--port 8000] [--seconds 120]` — serve mock + gateway for curl.
+- `docs/skills/verify-llm-architect/scripts/stop_server.py <run>` — creates `<run>/stop` so a running `serve_with_mock.py <run>` stops now; prints `asked the server in ... to stop`.

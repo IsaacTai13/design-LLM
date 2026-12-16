@@ -36,4 +36,4 @@ Preconditions: packages from `requirements-dev.txt` installed; see `docs/skills/
 
 ## Code
 
-`services/gateway/main.py`: `Settings.quota_tokens_per_min`, `load_settings`, `QuotaLedger` (`reserve`, `settle`, `refund_all`, `used`), `QuotaRateLimiter`, `close_reservation`, `build_state(clock=..., count_tokens=...)`, `chat`, `stream_events`. Tests: `tests/test_quota.py`.
+`services/gateway/main.py`: `Settings.quota_tokens_per_min`, `load_settings`, `QuotaLedger` (`reserve`, `settle`, `refund_all`, `used`), `QuotaRateLimiter`, `Ticket.close` (the one place quota is settled), `build_state(clock=..., count_tokens=...)`, `chat`, `stream_events`. Tests: `tests/test_quota.py`.

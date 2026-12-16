@@ -1,7 +1,8 @@
 """MockControl: the only writer of the mock's counters and settings.
 
-Tests set ``mode``, ``tokens_per_reply``, ``hold_after_tokens`` and
-``fail_status`` directly, read the counters, call ``release(n)`` to let held
+Tests set ``mode``, ``tokens_per_reply``, ``hold_after_tokens``,
+``fail_status`` and ``break_next`` (the next reply sends its first
+``hold_after_tokens`` tokens, or none, then drops the connection) directly, read the counters, call ``release(n)`` to let held
 requests finish and ``wait_until(pred, timeout)`` to wait without sleeping.
 """
 import threading
@@ -18,6 +19,7 @@ class MockControl:
             self.tokens_per_reply = 4
             self.hold_after_tokens = None
             self.fail_status = None
+            self.break_next = False
             self.tokenize_calls = 0
             self.in_flight = 0
             self.completed = 0
@@ -75,6 +77,12 @@ class MockControl:
                 if peer_gone():
                     return False
                 self.cond.wait(poll_s)
+
+    def take_break(self):
+        """True once after a test set ``break_next``: this reply must break off mid-answer."""
+        with self.cond:
+            hit, self.break_next = self.break_next, False
+            return hit
 
     def snapshot(self):
         with self.cond:
