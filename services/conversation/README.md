@@ -32,6 +32,18 @@ browser --(X-API-Key)--> conversation service --(same X-API-Key)--> B's gateway 
 - Reads Person B's key file format (`API_KEYS_FILE`, the same file the gateway reads).
 - These tests are not collected by the root `pytest`; run them from this folder.
 
+## Design decisions (ADRs)
+
+Short records of the important choices: the context, the options, what we picked, and what it costs.
+
+| ADR | Decision |
+|---|---|
+| [0001](docs/adr/0001-keyword-retrieval-for-memory.md) | Keyword retrieval (BM25) for chat memory, not embeddings |
+| [0002](docs/adr/0002-404-for-other-users-conversations.md) | Answer 404 (not 403) for another user's conversation |
+| [0003](docs/adr/0003-postgresql-for-conversations.md) | PostgreSQL for conversations and messages |
+
+Person B's gateway decisions are in the repo-level [`docs/adr/`](../../docs/adr/).
+
 ## Files
 
 | Path | What it does |
