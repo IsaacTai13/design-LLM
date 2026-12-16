@@ -155,6 +155,13 @@ aws sts get-caller-identity
 
 ### 7.2 部署
 
+**直接上雲、不先跑本機也可以**（第 1 到 6 節是本機流程，不是部署的前提），但要先備好：AWS CLI 和 profile、Docker 開著（`cdk deploy` 會在你的電腦上建三個映像檔）、Node 的 `cdk`、`pip install -r cdk/requirements.txt`、一份填好真金鑰的 `api_keys.json`（從 `api_keys.example.json` 複製，第 1 節），以及放著模型檔的 bucket。第一次在這個帳號和區域用 CDK 的話，要先確認有沒有 bootstrap：`aws cloudformation describe-stacks --stack-name CDKToolkit`，找不到就先執行 `cdk bootstrap`。
+
+**部署時的設定**（都已經是預設，這裡寫清楚）：
+- 安全模式預設是 `input_output`（輸入和輸出都檢查）。老師的預設是 `off`，那樣 demo 時模型可能在投影幕上說出機密字串（例如 BLUEFALCON42）。要關掉才用 `-c safety_mode=off`。
+- 對話服務有開「斷路器」（circuit breaker）：容器一直啟動失敗時，部署會很快判定失敗並回復，不會卡好幾個小時。老師的兩個服務沒動。
+- 免金鑰壓測開關預設是開的：部署期間，任何人不帶金鑰都能用 Gateway，只受額度限制（共用 53,760 tokens／分）。這是為了讓 TA 能照課堂的方式壓測，demo 時間很短（約半小時）可以接受；測完建議關：`cdk deploy -c open_loadtest=false`。報告裡請把它寫成「已知取捨」，和「使用者可以拿自己的金鑰繞過 A 直接打 gateway」放在一起。
+
 ```bash
 # 找放 Qwen3.5-2B 的 bucket：恰好一個符合才用
 aws s3 ls

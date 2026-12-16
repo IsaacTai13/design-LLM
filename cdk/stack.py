@@ -382,6 +382,10 @@ class LlmServingStack(Stack):
                          "OPEN_LOADTEST", "OPEN_LOADTEST_TOKENS_PER_MIN"):
             gw_container.add_environment(env_name, design(env_name.lower()))
         gw_container.add_secret("API_KEYS_JSON", ecs_api_keys)
+        # The teacher's default is safety_mode=off, and then the model can say the secret word on screen
+        # during the demo. Ours defaults to input_output; `-c safety_mode=off` still turns it off. Setting
+        # it again here replaces the teacher's value in the same container (a map assignment).
+        gw_container.add_environment("SAFETY_MODE", design("safety_mode"))
 
         # Person A's conversation service and its database (minimum size, deleted with the stack).
         db = rds.DatabaseInstance(
@@ -446,6 +450,9 @@ class LlmServingStack(Stack):
             security_groups=[conv_sg],
             enable_execute_command=True,
             health_check_grace_period=Duration.seconds(120),
+            # Without it a container that never starts keeps the deploy waiting for hours (CloudFormation
+            # gives up only after about 3). Only on OUR service: the teacher's two stay as they were.
+            circuit_breaker=ecs.DeploymentCircuitBreaker(rollback=True),
         )
         db.connections.allow_from(conv_sg, ec2.Port.tcp(5432), "Conversation to its database")
         conv_listener = public_alb.add_listener(
@@ -465,6 +472,7 @@ class LlmServingStack(Stack):
 
 # design-LLM settings (F10, F11). Kept apart from the teacher's DEFAULTS above, which stay as they were.
 DESIGN_DEFAULTS = {
+    "safety_mode": "input_output",             # the teacher's default is off: the model may leak the secret word
     "api_keys_secret_name": "design-llm/api-keys",
     "quota_tokens_per_min": "10000",           # per-key token quota per minute (Gateway default)
     "gateway_slots": "4",                      # = inference_slots: how many requests run at once
