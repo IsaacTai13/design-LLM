@@ -1,0 +1,6 @@
+# Packages the conversation service needs to run.
+fastapi>=0.110        # the web framework (routes, request checking)
+uvicorn[standard]>=0.29  # the server that runs FastAPI
+httpx>=0.27           # async HTTP client, used to call Person B's gateway
+asyncpg>=0.29         # async PostgreSQL driver
+pydantic>=2.6         # data validation for request bodies

@@ -1,0 +1,11 @@
+# Real API key hashes: shared with Person B privately, never committed.
+config/api_keys.json
+# Eval output files
+eval/results/
+# Python and editor leftovers
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.DS_Store
+config/dev_keys.local.txt
