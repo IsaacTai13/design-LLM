@@ -13,7 +13,8 @@ Request path for POST /v1/chat (fixed order, see docs/ARCHITECTURE.md):
 Rejections use error_response(ErrorCode): 401 invalid_api_key, 400 context_overflow,
 429 rate_limited (per-key token quota, fixed 60 s windows, see QuotaLedger),
 503 overloaded (GATEWAY_SLOTS busy and MAX_QUEUE waiting, or no slot within
-QUEUE_WAIT_MS, see Admission). Ticket.close() is the one place a slot is
+QUEUE_WAIT_MS, see Admission), 504 timeout (no first token in time). Other
+upstream failures are 502 upstream (UPSTREAM_RENDER). Ticket.close() is the one place a slot is
 released and quota is settled.
 
 The API is stateless: the client sends the full conversation each time, the
@@ -152,6 +153,7 @@ class ErrorCode(str, enum.Enum):
     CONTEXT_OVERFLOW = "context_overflow"
     RATE_LIMITED = "rate_limited"
     OVERLOADED = "overloaded"
+    TIMEOUT = "timeout"  # only: no first token before INFERENCE_READ_TIMEOUT_S (see UPSTREAM_RENDER)
 
 
 ERROR_STATUS = {
@@ -159,6 +161,7 @@ ERROR_STATUS = {
     ErrorCode.CONTEXT_OVERFLOW: 400,
     ErrorCode.RATE_LIMITED: 429,
     ErrorCode.OVERLOADED: 503,
+    ErrorCode.TIMEOUT: 504,
 }
 
 
@@ -625,9 +628,12 @@ def make_llama_counter(inference_url: str) -> Callable[[List[Message]], Awaitabl
         try:
             resp = await client.post(inference_url + "/tokenize", json={"content": text}, timeout=5.0)
         except httpx.HTTPError as exc:
-            raise UpstreamError(503, "tokenize failed: {}".format(type(exc).__name__))
+            # /tokenize never waits for a model token, so none of its failures is a 504 timeout
+            kind = classify_upstream(exc, first_token_seen=True)
+            raise UpstreamError(kind, "tokenize failed: {}".format(type(exc).__name__))
         if resp.status_code != 200:
-            raise UpstreamError(resp.status_code, "tokenize failed")
+            kind = classify_upstream(None, first_token_seen=False, upstream_status=resp.status_code)
+            raise UpstreamError(kind, "tokenize failed", upstream_status=resp.status_code)
         return len(resp.json().get("tokens", [])) + PER_MESSAGE_TOKENS * len(messages)
 
     return llama_count_tokens
@@ -664,11 +670,67 @@ def build_state(settings: Settings, *, clock=time.time, count_tokens=None, limit
 app.state.gw = build_state(load_settings())
 
 
+# ----------------------------------------------------------------------------
+# Upstream failures: classified once where caught, rendered from one table
+# ----------------------------------------------------------------------------
+class UpstreamFailure(str, enum.Enum):
+    UNREACHABLE = "unreachable"  # connect failed / connect or pool timeout
+    TIMEOUT_BEFORE_FIRST_TOKEN = "timeout_before_first_token"
+    BROKEN = "broken"  # reset, protocol error, or a stall after the first token
+    BAD_STATUS = "bad_status"  # llama-server answered non-200 (any status)
+
+
 class UpstreamError(Exception):
-    def __init__(self, status: int, message: str):
+    def __init__(self, kind: UpstreamFailure, message: str, upstream_status: Optional[int] = None):
         super().__init__(message)
-        self.status = status
+        self.kind = kind
+        self.upstream_status = upstream_status  # for logs and detail only, never sent as our status
         self.message = message
+
+
+def classify_upstream(
+    exc: Optional[httpx.HTTPError], *, first_token_seen: bool, upstream_status: Optional[int] = None
+) -> UpstreamFailure:
+    if exc is None:
+        return UpstreamFailure.BAD_STATUS
+    if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
+        return UpstreamFailure.UNREACHABLE
+    if isinstance(exc, (httpx.ReadTimeout, httpx.WriteTimeout)) and not first_token_seen:
+        return UpstreamFailure.TIMEOUT_BEFORE_FIRST_TOKEN
+    return UpstreamFailure.BROKEN
+
+
+@dataclass(frozen=True)
+class UpstreamRender:
+    status: int  # what the client sees (logged as the request status)
+    json: Callable[[UpstreamError], JSONResponse]
+    event: Callable[[UpstreamError], dict]
+
+
+BAD_GATEWAY = 502
+_AS_BAD_GATEWAY = UpstreamRender(
+    BAD_GATEWAY,
+    lambda exc: JSONResponse({"error": "upstream", "detail": exc.message}, status_code=BAD_GATEWAY),
+    lambda exc: {"type": "error", "error": "upstream", "status": BAD_GATEWAY, "detail": exc.message},
+)
+UPSTREAM_RENDER: Dict[UpstreamFailure, UpstreamRender] = {
+    UpstreamFailure.TIMEOUT_BEFORE_FIRST_TOKEN: UpstreamRender(
+        ERROR_STATUS[ErrorCode.TIMEOUT],
+        lambda exc: error_response(ErrorCode.TIMEOUT),
+        lambda exc: {"type": "error", "error": ErrorCode.TIMEOUT.value},
+    ),
+    UpstreamFailure.UNREACHABLE: _AS_BAD_GATEWAY,
+    UpstreamFailure.BROKEN: _AS_BAD_GATEWAY,
+    UpstreamFailure.BAD_STATUS: _AS_BAD_GATEWAY,
+}
+
+
+def upstream_json(exc: UpstreamError) -> JSONResponse:
+    return UPSTREAM_RENDER[exc.kind].json(exc)
+
+
+def upstream_event(exc: UpstreamError) -> dict:
+    return UPSTREAM_RENDER[exc.kind].event(exc)
 
 
 # ----------------------------------------------------------------------------
@@ -699,7 +761,8 @@ async def generate(req: ChatRequest, stats: dict):
         ) as resp:
             if resp.status_code != 200:
                 body = (await resp.aread()).decode("utf-8", errors="replace")[:500]
-                raise UpstreamError(resp.status_code, body)
+                kind = classify_upstream(None, first_token_seen=False, upstream_status=resp.status_code)
+                raise UpstreamError(kind, body, upstream_status=resp.status_code)
 
             async for line in resp.aiter_lines():
                 if not line.startswith("data: "):
@@ -744,12 +807,9 @@ async def generate(req: ChatRequest, stats: dict):
                         yield ("blocked", reason)
                         return
                     yield ("delta", piece)
-    except httpx.ConnectError as exc:
-        raise UpstreamError(503, "inference unreachable: {}".format(type(exc).__name__))
-    except httpx.TimeoutException as exc:
-        raise UpstreamError(504, "inference timeout: {}".format(type(exc).__name__))
-    except httpx.HTTPError as exc:  # e.g. the connection broke mid-stream
-        raise UpstreamError(502, "inference stream broke: {}".format(type(exc).__name__))
+    except httpx.HTTPError as exc:  # unreachable, timed out, or broke mid-stream
+        kind = classify_upstream(exc, first_token_seen=stats["ttft_ms"] is not None)
+        raise UpstreamError(kind, "inference {}: {}".format(kind.value, type(exc).__name__))
     finally:
         stats["output_tokens"] = exact_tokens if exact_tokens is not None else chunk_tokens
 
@@ -805,7 +865,7 @@ async def chat(req: ChatRequest, request: Request):
     try:
         input_tokens = await gw.count_tokens(req.messages)
     except UpstreamError as exc:
-        return JSONResponse({"error": "upstream", "detail": exc.message}, status_code=exc.status)
+        return upstream_json(exc)
     if input_tokens > gw.settings.max_input_tokens:
         return error_response(ErrorCode.CONTEXT_OVERFLOW)
 
@@ -850,8 +910,8 @@ async def chat(req: ChatRequest, request: Request):
         try:
             parts, blocked = await run_unless_disconnected(request, collect(req, stats, ticket))
         except UpstreamError as exc:
-            finish_metrics(stats, exc.status)
-            return JSONResponse({"error": "upstream", "detail": exc.message}, status_code=exc.status)
+            finish_metrics(stats, UPSTREAM_RENDER[exc.kind].status)
+            return upstream_json(exc)
         except ClientDisconnected:
             # The upstream request is already cancelled; settle input + tokens_received.
             ticket.outcome = Outcome.CLIENT_DISCONNECTED
@@ -953,8 +1013,8 @@ async def stream_events(req: ChatRequest, stats: dict, ticket: Ticket):
         ticket.output_tokens = stats["output_tokens"]
         ticket.outcome = Outcome.COMPLETED
     except UpstreamError as exc:
-        status = exc.status  # outcome stays UPSTREAM_FAILED: the whole reservation goes back
-        yield sse({"type": "error", "error": "upstream", "status": exc.status, "detail": exc.message})
+        status = UPSTREAM_RENDER[exc.kind].status  # outcome stays UPSTREAM_FAILED: all refunded
+        yield sse(upstream_event(exc))
     except (GeneratorExit, asyncio.CancelledError):
         if ticket.outcome is not Outcome.COMPLETED:
             ticket.outcome = Outcome.CLIENT_DISCONNECTED
