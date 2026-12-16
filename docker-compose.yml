@@ -49,6 +49,6 @@ services:
   #     - "8001:8001"
   #   environment:
   #     GATEWAY_URL: "http://gateway:8000"
-  #     GATEWAY_API_KEY: "set-in-your-own-env"
+  #     # No service-wide key: forward each user's own X-API-Key (spec v1.1 section 2).
   #   depends_on:
   #     - gateway

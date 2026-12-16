@@ -36,3 +36,4 @@ Rules (following spec section 6: "cross-service changes are confirmed by both si
 | File | Author | Date |
 |---|---|---|
 | [person-a-findings-2026-12-15.md](person-a-findings-2026-12-15.md) | Person A (conversation) | 2026-12-15 |
+| [person-b-response-2026-12-16.md](person-b-response-2026-12-16.md) | Person B (gateway) | 2026-12-16 |
