@@ -8,3 +8,4 @@ __pycache__/
 .verify-runs/
 cdk/cdk.context.json
 cdk/cdk.out/
+pytest-of-*/
