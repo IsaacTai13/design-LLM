@@ -10,9 +10,9 @@ W12 gateway with the real model; not yet added to this repo).
 | # | Item | Status | Who acts |
 |---|---|---|---|
 | 1 | Which key the conversation service uses to call the gateway | 🟡 Proposal | A and B decide together |
-| 2 | Key file format | 🟢 Decided (A follows B) | A |
-| 3 | Port of the conversation service | 🟢 Decided (A follows B) | A |
-| 4 | Content the conversation README must keep | 🟢 Decided | A |
+| 2 | Key file format | ✅ Done (A follows B) | None |
+| 3 | Port of the conversation service | ✅ Done (A follows B) | None |
+| 4 | Content the conversation README must keep | ✅ Done | None |
 | 5 | Add conversation and its database to docker-compose | 🟡 Proposal | A and B (2 of B's tests need updating) |
 | 6 | Error code table is missing `blocked` and `timeout` | 🟡 Proposal | B confirms |
 | 7 | Different token estimate formulas | 🟢 No change needed (compatible) | None |
@@ -80,7 +80,7 @@ adapt within 30 minutes (the service key would be injected through the environme
 
 ---
 
-## 2. Key file format — 🟢 Decided: A follows B
+## 2. Key file format — ✅ Done: A follows B
 
 **Spec sections 2 and 6**: both sides use the same controlled key mapping; B distributes the
 test configuration.
@@ -90,9 +90,13 @@ test configuration.
 | B (ApiKeyFile in ARCHITECTURE.md) | `{"<raw key>": {"user": str, "revoked": bool, "tokens_per_minute"?: int}}` |
 | A (current code) | `{"users": [{"user_id": str, "key_sha256": str}]}`, hashes only |
 
-**Decision**: the spec says B distributes the configuration, so A switches to reading B's format
-(the same `API_KEYS_FILE`). After loading, A computes SHA-256 hashes in memory, and any key with
+**Decision**: the spec says B distributes the configuration, so A reads B's format (the same
+`API_KEYS_FILE`). After loading, A keeps only SHA-256 hashes in memory, and any key with
 `revoked: true` is rejected.
+
+**Done (2026-12-15)**: A's service now reads B's format; `tokens_per_minute` is ignored; a
+broken file stops the service at startup. Covered by new tests (revoked key, extra fields,
+broken file).
 
 **Optional suggestion**: B's file stores raw keys. To harden it later, the file could store only
 hashes (as A does), so a leaked file cannot be used to log in. This does not affect this
@@ -100,20 +104,24 @@ integration.
 
 ---
 
-## 3. Port of the conversation service — 🟢 Decided: A follows B
+## 3. Port of the conversation service — ✅ Done: A follows B
 
-The conversation README says the service listens on `8001`. A currently uses `8100` and will
-switch to `8001`.
+The conversation README says the service listens on `8001`.
+
+**Done (2026-12-15)**: A's service and its Dockerfile now listen on `8001`.
 
 ---
 
-## 4. Content the conversation README must keep — 🟢 Decided
+## 4. Content the conversation README must keep — ✅ Done
 
 `tests/test_skeleton.py::test_conversation_placeholder` checks that
 `services/conversation/README.md` contains four exact strings: "Person A" plus the section
 headings for health check, environment variables, and startup (the test checks the exact
 Chinese words used in the current placeholder). When A adds the code, the README keeps those
 sections (with updated content), so this test keeps passing.
+
+**Done (2026-12-15)**: A's README now has all four, with real content (startup steps, the
+`GET /health` check, and the environment variable table).
 
 ---
 

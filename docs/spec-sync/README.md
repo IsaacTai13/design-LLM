@@ -28,6 +28,7 @@ Rules (following spec section 6: "cross-service changes are confirmed by both si
 | 🟡 Proposal | Affects the other side or a shared file; waiting for the other side to agree |
 | 🟡 Suggestion | A small slip or doc inconsistency on the other side; a fix is attached, the other side applies it |
 | ⚪ Open | Neither side has an answer yet |
+| ✅ Done | A decided item that its owner has already finished in their own code |
 | ✅ Merged into spec | Already written into Shared-Specification.md |
 
 ## Records
