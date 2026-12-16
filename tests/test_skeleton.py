@@ -17,9 +17,9 @@ CONTEXT_FILE = "cdk/cdk.context.json"
 # Every edit to a copied teacher file is listed here with a one-line reason.
 MODIFIED_FILES = {
     "cdk/cdk.json": "model_bucket replaced by REPLACE_ME so the teacher's S3 bucket name is not reused.",
-    "docker-compose.yml": "Comments only: a commented-out conversation service placeholder for Person A.",
+    "docker-compose.yml": "F8: added Person A's conversation service and its db (paths from the root); gateway and conversation read one read-only key file via API_KEYS_FILE.",
     "README.md": "Appended a link to the operate-and-verify skill (docs/skills/verify-llm-architect).",
-    "services/gateway/main.py": "F2: X-API-Key check, max_tokens and input-token limits; F3: per-key token quota (QuotaLedger, 429 rate_limited); F4: bounded slots and queue (Admission, 503 overloaded).",
+    "services/gateway/main.py": "F2: X-API-Key check, max_tokens and input-token limits; F3: per-key token quota (QuotaLedger, 429 rate_limited); F4: bounded slots and queue (Admission, 503 overloaded); F8: startup fails with a KeyFileError naming the path and api_keys.example.json when API_KEYS_FILE is missing or a directory.",
 }
 
 EXPECTED_KEYS = sorted([
@@ -129,7 +129,7 @@ def test_model_bucket_placeholder():
 
 def test_compose_matches_original():
     services = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
-    assert set(services) == {"gateway", "inference"}
+    assert set(services) == {"gateway", "inference", "conversation", "db"}
     assert services["inference"] == {
         "profiles": ["full"],
         "build": "./services/inference",
@@ -146,9 +146,9 @@ def test_conversation_placeholder():
     text = (ROOT / "services/conversation/README.md").read_text(encoding="utf-8")
     for needle in ["Person A", "健康檢查", "環境變數", "啟動"]:
         assert needle in text
-    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    assert "# conversation:" in compose
-    assert set(yaml.safe_load(compose)["services"]) == {"gateway", "inference"}
+    conversation = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["services"]["conversation"]
+    assert conversation["build"] == "./services/conversation"
+    assert conversation["ports"] == ["8001:8001"]
 
 
 def test_verify_skill_links():

@@ -12,8 +12,11 @@
 #   docker compose --profile full up --build
 #   (then set INFERENCE_URL=http://inference:8080 for the gateway)
 #
-# Person A's conversation service (services/conversation/README.md) plugs in
-# at the commented block at the end of this file.
+# Whole stack (gateway + conversation + db) with one shared key file:
+#   cp api_keys.example.json api_keys.json   # then put real keys in it
+#   docker compose up --build
+# gateway and conversation both read /run/keys/api_keys.json (read-only).
+# If ./api_keys.json is missing, compose refuses to start (create_host_path: false).
 services:
   gateway:
     build: ./services/gateway
@@ -26,6 +29,14 @@ services:
       ENABLE_THINKING: "false"
       EMIT_METRICS: "false"
       EXPOSE_DEBUG: "true"
+      API_KEYS_FILE: "/run/keys/api_keys.json"
+    volumes:
+      - type: bind
+        source: ./api_keys.json
+        target: /run/keys/api_keys.json
+        read_only: true
+        bind:
+          create_host_path: false
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
@@ -42,13 +53,39 @@ services:
     volumes:
       - ./models:/models:ro
 
-  # Person A: uncomment when services/conversation/ has a Dockerfile.
-  # conversation:
-  #   build: ./services/conversation
-  #   ports:
-  #     - "8001:8001"
-  #   environment:
-  #     GATEWAY_URL: "http://gateway:8000"
-  #     # No service-wide key: forward each user's own X-API-Key (spec v1.1 section 2).
-  #   depends_on:
-  #     - gateway
+  # Person A's conversation service (services/conversation/README.md).
+  conversation:
+    build: ./services/conversation
+    ports:
+      - "8001:8001"
+    environment:
+      GATEWAY_URL: "http://gateway:8000"
+      DATABASE_URL: "postgresql://conv:conv@db:5432/conversations"
+      API_KEYS_FILE: "/run/keys/api_keys.json"
+      # No service-wide key: forward each user's own X-API-Key (spec v1.1 section 2).
+    volumes:
+      - type: bind
+        source: ./api_keys.json
+        target: /run/keys/api_keys.json
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      - gateway
+      - db
+
+  # Same settings as services/conversation/docker-compose.yml, paths from the root.
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: conv
+      POSTGRES_PASSWORD: conv          # local only
+      POSTGRES_DB: conversations
+    ports:
+      - "5433:5432"
+    volumes:
+      - conversation-data:/var/lib/postgresql/data
+      - ./services/conversation/docker/initdb:/docker-entrypoint-initdb.d:ro
+
+volumes:
+  conversation-data:

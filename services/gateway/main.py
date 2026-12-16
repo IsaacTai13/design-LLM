@@ -176,6 +176,10 @@ class ApiKeyIdentity:
     tokens_per_minute: Optional[int] = None
 
 
+class KeyFileError(RuntimeError):
+    """API_KEYS_FILE is set but does not point at a readable file."""
+
+
 class KeyStore:
     def __init__(self, table: Dict[str, ApiKeyIdentity]):
         self._table = table  # raw key -> identity, revoked keys left out
@@ -186,6 +190,11 @@ class KeyStore:
         if not path:
             log(event="api_keys_missing", detail="API_KEYS_FILE not set; every key is rejected")
             return cls({})
+        if not os.path.isfile(path):
+            kind = "is a directory" if os.path.isdir(path) else "does not exist"
+            raise KeyFileError(
+                "API_KEYS_FILE={} {}: copy api_keys.example.json to api_keys.json "
+                "and fill in real keys".format(path, kind))
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
         if not isinstance(data, dict):
