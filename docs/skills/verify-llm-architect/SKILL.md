@@ -23,7 +23,10 @@ This folder is also reachable as `docs/skills/verify-design-llm` (a link).
 - Slot and queue limit: `GATEWAY_SLOTS` (default 4) requests run at once, up to `MAX_QUEUE`
   (default 4) wait at most `QUEUE_WAIT_MS` (default 500); otherwise 503 `{"error":"overloaded"}`.
   See `features/queue-limit.md`.
-- Not available yet: cancelling the model request when a client hangs up mid-answer.
+- Client disconnect: when a client hangs up mid-answer (stream or JSON) the gateway cancels the
+  model request (mock `upstream_disconnects` +1), `busy` in `/debug/config` returns to 0 and the
+  key pays only input + tokens received. See `features/disconnect-release.md`.
+- Not available yet: AWS deployment and load tests through the ALB.
 
 ## Launch
 
@@ -66,6 +69,10 @@ instead of the built-in estimate.
   - 200: `curl -s -H "X-API-Key: <your key>" -H "Content-Type: application/json" -d '{"messages":[{"role":"user","content":"hello"}],"max_tokens":16}' http://127.0.0.1:8000/v1/chat`
     (add `"stream":true` and `curl -N` for SSE).
   - 401 `{"error":"invalid_api_key"}`: `curl -s -i -H "X-API-Key: wrong" -H "Content-Type: application/json" -d '{"messages":[{"role":"user","content":"hello"}],"max_tokens":16}' http://127.0.0.1:8000/v1/chat`
+  - Disconnect: start the server with `--hold-after 2`, run the stream curl above with
+    `--max-time 2` (curl hangs up, `Exit code 28`), then `curl -s http://127.0.0.1:8000/debug/config`
+    shows `"busy":0` and `cat <run>/mock_counters.json` shows `upstream_disconnects` 1
+    (details in `features/disconnect-release.md`).
   - 400 `{"error":"context_overflow"}`: `curl -s -i -H "X-API-Key: <your key>" -H "Content-Type: application/json" -d '{"messages":[{"role":"user","content":"hello"}],"max_tokens":1000}' http://127.0.0.1:8000/v1/chat`
 - Key check and limits tests: `python -m pytest tests/test_auth.py tests/test_input_limits.py tests/test_token_counter.py -v`
   (step by step in `docs/skills/verify-llm-architect/features/api-keys-and-limits.md`)
@@ -85,5 +92,5 @@ Keep `<run>`.
 ## Helpers
 
 - `docs/skills/verify-llm-architect/scripts/smoke.py <run>` — one-shot JSON + SSE + 401 + 400 (max_tokens 0/257/1000) + 200 (max_tokens 1/256) + body user_id ignored check, exit 0 on pass.
-- `docs/skills/verify-llm-architect/scripts/serve_with_mock.py <run> [--port 8000] [--seconds 120]` — serve mock + gateway for curl.
+- `docs/skills/verify-llm-architect/scripts/serve_with_mock.py <run> [--port 8000] [--seconds 120] [--hold-after N]` — serve mock + gateway for curl; `--hold-after N` makes the mock send N tokens then hold (0 = before the first token) so a client can hang up mid-answer; keeps the mock counters in `<run>/mock_counters.json`.
 - `docs/skills/verify-llm-architect/scripts/stop_server.py <run>` — creates `<run>/stop` so a running `serve_with_mock.py <run>` stops now; prints `asked the server in ... to stop`.

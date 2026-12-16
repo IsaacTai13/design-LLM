@@ -37,7 +37,7 @@ Preconditions: packages from `requirements-dev.txt` installed; see `docs/skills/
 - Slots and queue live in the gateway's memory; only one gateway process with one worker is supported (two would each allow 4 + 4).
 - Quota is reserved before queueing, so a key near its quota gets 429 before it would get 503.
 - `MAX_QUEUE=0` means no queue: when every slot is busy the next request gets 503 at once.
-- A streaming client that hangs up is charged for the tokens sent so far; cancelling the model request itself on hang-up is a later feature.
+- A client that hangs up frees its slot at once and is charged input + tokens received; see `disconnect-release.md`.
 
 ## Code
 
