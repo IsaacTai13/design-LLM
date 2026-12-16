@@ -3,6 +3,39 @@
 這份手冊照順序做就能在本機把整套服務跑起來、用壓測金鑰打 Gateway、量出容量數字，最後收乾淨。
 所有指令都從 repository 根目錄執行。手冊不放任何真實金鑰：`<key>` 這類寫法請換成你自己的值。
 
+## 費用與拆除
+
+**先看這一段再部署。** 部署之後資源每天都在計費，量完如果你不拆，費用會一直累積。agent-loop 不會替你部署、量測或拆除：下面所有 AWS 指令都由你自己在終端機執行。
+
+下表依公開牌價估算（us-east-1，Fargate x86、Linux），**未實測**，實際金額以 AWS 帳單為準；合計只是給你判斷「放一天值不值得」的檢查清單。
+
+| 資源 | 規格 | 每天大約（美元） |
+|---|---|---|
+| 推論（llama-server） | Fargate 4 vCPU、8 GB | 4.7 |
+| Gateway | Fargate 0.5 vCPU、1 GB | 0.6 |
+| 對話服務 | Fargate 0.5 vCPU、1 GB | 0.6 |
+| NAT Gateway | 1 個（外加流量費） | 1.1 |
+| 兩個 ALB | 公開 1 個、內部 1 個 | 1.1 |
+| RDS | db.t4g.micro、20 GB、單一可用區 | 0.5 |
+| **合計** | | **約 8.6** |
+
+建議拆除日期：______
+
+收尾與暫停的指令（`<ClusterName>`、`<InferenceServiceName>` 在 `cdk deploy` 結束時印出的 Outputs 裡）：
+
+```bash
+# 只把推論降到 0（最貴的一項停下來；NAT 和 ALB 還是會計費）
+aws ecs update-service --cluster <ClusterName> --service <InferenceServiceName> --desired-count 0
+# 想再開：把 --desired-count 0 改回 1
+
+# 完整拆除（資料庫也會一起刪除）
+cd cdk && cdk destroy -c model_bucket=<bucket>
+```
+
+- 模型 bucket 和 `design-llm/api-keys` 這個 secret 都**不在 stack 裡**，拆除後還在。bucket 內的模型檔很大，留著下次不用重傳；secret 不用了的話自己刪：
+  `aws secretsmanager delete-secret --secret-id design-llm/api-keys --force-delete-without-recovery`
+- 拆除完用 `aws cloudformation describe-stacks` 確認 stack 不見了，再去帳單頁面看有沒有殘留（例如沒刪掉的 NAT）。
+
 ## 1. 複製金鑰檔
 
 Gateway 和 Person A 的對話服務讀同一份 `api_keys.json`（git 已忽略，不會被提交）。
@@ -107,7 +140,86 @@ docker compose down
 - `load-test/keys.csv` 和 `api_keys.json` 都在 `.gitignore`，不會被提交；不再需要時可以刪掉。
 - 保留量測輸出（例如 `load-test-report.json` 和上面的狀態碼紀錄）作為證據。
 
-## 7. AWS 部署（待 AWS 會議決定）
+## 7. 部署到 AWS（你自己做）
 
-這一段待 AWS 會議決定。部署到 AWS、透過 ALB 壓測和在雲端量測的步驟另開一場會議討論，
-這份手冊目前不包含任何雲端指令。
+這一整段由你手動執行，agent-loop 不使用你的 AWS 帳號。順序：確認帳號 → 部署 → 三種金鑰驗收 → 課堂版壓測 → 量容量 → 收尾（見最前面的「費用與拆除」）。
+
+### 7.1 確認帳號
+
+```bash
+export AWS_PROFILE=<你的 profile 名稱>
+aws sts get-caller-identity
+```
+
+自己核對輸出的帳號編號是你要用的那個，確認後才繼續；agent-loop 不使用你的 AWS 帳號，所有 AWS 指令都由你自己執行。不要把 access key 貼進對話或專案檔案；這份手冊只用你電腦上 `~/.aws` 裡的 profile。
+
+### 7.2 部署
+
+```bash
+# 找放 Qwen3.5-2B 的 bucket：恰好一個符合才用
+aws s3 ls
+aws s3 ls s3://<bucket>/models/ | grep -i "Qwen3.5-2B.*gguf"
+
+# 用本機的 api_keys.json 建立 secret（內容不會進 git，也不會被 stack 管理）
+aws secretsmanager create-secret --name design-llm/api-keys --secret-string file://api_keys.json
+
+cd cdk
+cdk deploy -c model_bucket=<bucket>
+```
+
+部署結束會印出 `PublicAlbDns`（Gateway 在 80 埠、對話服務在 8001 埠）。等三個 target group 都至少有 1 個 healthy（推論要先下載模型，約幾分鐘）：
+
+```bash
+aws elbv2 describe-target-groups --query "TargetGroups[].[TargetGroupName,TargetGroupArn]" --output text
+aws elbv2 describe-target-health --target-group-arn <推論、Gateway、對話服務各一個 ARN>
+```
+
+### 7.3 三種金鑰驗收
+
+`ALB=$(aws cloudformation describe-stacks --stack-name LlmServingStack --query "Stacks[0].Outputs[?OutputKey=='PublicAlbDns'].OutputValue" --output text)`
+
+```bash
+# 1. 有效 key：預期 200
+curl -s -o /dev/null -w "%{http_code}\n" -X POST http://$ALB/v1/chat -H "X-API-Key: <有效 key>" -H "Content-Type: application/json" -d '{"messages":[{"role":"user","content":"hi"}],"max_tokens":16}'
+# 2. 錯的 key：預期 401
+curl -s -o /dev/null -w "%{http_code}\n" -X POST http://$ALB/v1/chat -H "X-API-Key: wrong" -H "Content-Type: application/json" -d '{"messages":[{"role":"user","content":"hi"}],"max_tokens":16}'
+# 3. 不帶 key：預期 200（免金鑰壓測開關預設開）
+curl -s -o /dev/null -w "%{http_code}\n" -X POST http://$ALB/v1/chat -H "Content-Type: application/json" -d '{"messages":[{"role":"user","content":"hi"}],"max_tokens":16}'
+```
+
+**只測「不帶 key 回 200」不算通過**：三種都要符合，才代表金鑰檢查和免金鑰開關都正常。
+
+### 7.4 課堂版壓測
+
+```bash
+artillery run --target http://$ALB --output aws-report.json load-test/classroom/load-test-containment.yml
+```
+
+這份設定和課堂的一樣，不帶金鑰。照第 4 節「狀態碼分開記錄」的方式，記下 200、401、429、503、504 各有幾筆（不設成功率門檻）。預期：200 大於 0；401 和 429 都是 0（免金鑰模式下沒有人會被金鑰或額度擋掉）。
+
+### 7.5 量容量
+
+部署的規模是 **1 台推論、4 個 slot**。在你的電腦上對 ALB 量三次：
+
+```bash
+MEASURE_API_KEY=<有效 key> python3 scripts/measure_throughput.py --url http://$ALB --slots 4
+```
+
+跑 3 次取平均，記進 `docs/calibration/aws-capacity.md`（範本 `docs/calibration/aws-capacity.template.md`，欄位：TTFT、每筆秒數、最大可承受速率）。這份紀錄由你手動填，**不算 agent-loop 的合併門檻**；沒有這份檔案時自動測試會略過它。
+
+用量到的「最大可承受速率」重算兩份壓測量：低負載取它的 0.5 倍、高負載取 3 倍（各容許 ±20%）：
+
+- 例：每筆平均 25.8 秒、4 個 slot，最大可承受速率 = 4 ÷ 25.8 ≈ 0.155 筆／秒。
+- 低負載（0.5 倍）= 0.078 筆／秒；`duration: 240` 時 `arrivalCount` ≈ 0.078 × 240 ≈ 19。
+- 高負載（3 倍）= 0.465 筆／秒；`duration: 60` 時 `arrivalCount` ≈ 0.465 × 60 ≈ 28。
+- 額度也要跟著重算（第 5 節的公式），並更新 secret：`aws secretsmanager put-secret-value --secret-id design-llm/api-keys --secret-string file://api_keys.json`，再重啟 Gateway 和對話服務的 task。
+
+### 7.6 三種收尾
+
+| 做法 | 做什麼 | 之後每天大約剩下 |
+|---|---|---|
+| 保留 | 什麼都不做 | 約 8.6 美元（全部照常計費） |
+| 推論降到 0 | `aws ecs update-service ... --desired-count 0` | 約 3.9 美元；**NAT 和兩個 ALB 在推論降到 0 後仍然計費** |
+| 完全拆除 | `cdk destroy -c model_bucket=<bucket>`，再看帳單 | 0（模型 bucket 的儲存費和 secret 另計，很小） |
+
+量完先不拆也可以，但請在「建議拆除日期」那一格寫下日期，並在行事曆提醒自己。

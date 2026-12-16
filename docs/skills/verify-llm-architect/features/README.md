@@ -16,6 +16,10 @@
 
 - [Load-test keys, throughput measurement and runbook](load-test-keys.md) — `keys.csv` from `LOAD_TEST_API_KEYS` or the key file, `X-API-Key` in Artillery and `MEASURE_API_KEY` (draft)
 
+- [Open load test (no X-API-Key)](open-loadtest.md) — `OPEN_LOADTEST` serves a request without the header as `open-loadtest`; wrong keys stay 401 (draft)
+
+- [Cloud deploy configuration (synth only)](cloud-deploy-config.md) — secret `design-llm/api-keys` as `API_KEYS_JSON`, capacity variables, conversation service and Postgres in the stack; no deploy by agent-loop (draft)
+
 ## Not available
 
-- Running on AWS and load tests against the ALB (waits for the AWS meeting).
+- Running on AWS and load tests against the ALB: by hand, from `docs/RUNBOOK.md` section 7; nothing here deploys.

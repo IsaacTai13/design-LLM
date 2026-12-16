@@ -22,7 +22,8 @@ MODIFIED_FILES = {
     "load-test/load-test-containment.yml": "F6: second payload keys.csv (skipHeader) and an X-API-Key: {{ api_key }} header on every request; phases unchanged.",
     "scripts/measure_throughput.py": "F6: sends MEASURE_API_KEY as the X-API-Key header on every request; exits 2 without sending when it is unset.",
     "README.md": "Appended a link to the operate-and-verify skill (docs/skills/verify-llm-architect).",
-    "services/gateway/main.py": "F2: X-API-Key check, max_tokens and input-token limits; F3: per-key token quota (QuotaLedger, 429 rate_limited); F4: bounded slots and queue (Admission, 503 overloaded); F8: startup fails with a KeyFileError naming the path and api_keys.example.json when API_KEYS_FILE is missing or a directory; F9: upstream failures classified once (UPSTREAM_RENDER): 504 timeout before the first token, every other upstream failure 502 upstream, 503 only overloaded.",
+    "services/gateway/main.py": "F2: X-API-Key check, max_tokens and input-token limits; F3: per-key token quota (QuotaLedger, 429 rate_limited); F4: bounded slots and queue (Admission, 503 overloaded); F8: startup fails with a KeyFileError naming the path and api_keys.example.json when API_KEYS_FILE is missing or a directory; F9: upstream failures classified once (UPSTREAM_RENDER): 504 timeout before the first token, every other upstream failure 502 upstream, 503 only overloaded; F10: reads the key table from API_KEYS_JSON (wins over API_KEYS_FILE); F11: OPEN_LOADTEST serves a request without an X-API-Key as open-loadtest.",
+    "cdk/stack.py": "F10: only appended at the end of the file: key secret injected as API_KEYS_JSON, capacity and open-loadtest environment variables, the conversation service and a minimum-size Postgres.",
 }
 
 EXPECTED_KEYS = sorted([

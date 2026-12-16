@@ -1,4 +1,4 @@
-# Design Claude ｜ Shared Specification v1.1
+# Design Claude ｜ Shared Specification v1.2
 
 INFO 7375 System Design · 組員與各自的 AI 共用。本文件是跨服務規格的唯一來源。已按 Isaac 確認的方向整理，待隊友核對。標示「建議」的細節可在首次串接前調整。下列目標尚未實測。
 
@@ -15,6 +15,10 @@ v1.1（2026-12-16）以 v1 為底，回應 Person A 的對照筆記（docs/spec-
 v1.1 補充：Header 名稱定為 `X-API-Key`。對話服務呼叫 gateway 時轉交使用者自己的金鑰，不使用整個服務共用的一把金鑰。
 
 v1.1 補充（單一金鑰）：Person A 提議另加一層服務金鑰 `X-Service-Key`，用來證明請求經過 A。這一版不加第二層金鑰，gateway 不檢查也不要求這個 Header。原因：TA 的 Artillery 壓測經 ALB 直接打 gateway，若 gateway 要求服務金鑰，就得把它交給壓測環境，第二層就失去意義。因此「使用者可以拿自己的金鑰繞過 A 直接呼叫 gateway」列為已知限制，雙層設計寫進報告當作未來改進。
+
+v1.2 補充（免金鑰壓測模式）：gateway 有一個開關 `OPEN_LOADTEST`，是為了讓 TA 能照課堂的方式（Artillery 設定不帶任何金鑰）壓測。開啟時，**沒有帶 X-API-Key 這個 Header** 的請求會以 `open-loadtest` 的身分被接受，額度等於 TA 專用金鑰（`OPEN_LOADTEST_TOKENS_PER_MIN`，預設 53,760）；帶了但是錯的、已撤銷的或空字串的金鑰仍然回 401。本機預設關閉，部署到 AWS 時預設開啟。Body 的 user_id 一樣被忽略。A 不受影響：A 永遠轉交使用者自己的金鑰。
+
+v1.2 補充（金鑰來源）：gateway 的金鑰表可以來自 `API_KEYS_FILE`（檔案路徑，本機用）或 `API_KEYS_JSON`（整份 JSON 文字，AWS 上從 Secrets Manager 注入）。兩個都設時以 `API_KEYS_JSON` 為準；`API_KEYS_JSON` 不是合法 JSON 時 gateway 啟動失敗，訊息會寫出 `API_KEYS_JSON`。對話服務本來就兩種都能讀，所以兩邊用同一份來源。
 
 外部及跨服務傳輸使用 HTTPS，本機回環測試可用 HTTP。金鑰不進 Git、前端原始碼、網址或日誌。展示時手動輸入，切換身分時清空上一人的畫面與暫存。B 負責分發測試設定，展示後撤銷金鑰。
 
@@ -52,7 +56,7 @@ v1.1 補充：1,536 等實測再談，模板開銷由校正測試量出。在那
 
 | 情境 | B 的回應 | A 的動作 |
 |---|---|---|
-| 缺少、無效或已撤銷的 Key | 401 invalid_api_key | A 入口也驗證，提示重新輸入 |
+| 缺少、無效或已撤銷的 Key | 401 invalid_api_key（`OPEN_LOADTEST` 開啟時，「完全沒帶 Header」改為放行；帶錯、已撤銷、空字串仍 401） | A 入口也驗證，提示重新輸入 |
 | 超過容量（max_tokens 超出 1–256 或 messages 超過 1,536） | 400 context_overflow | 縮減歷史重送一次，單題超限則提示縮短 |
 | 安全攔截 | 輸入被攔：400 `{"error":"blocked","reason":...}`（沿用老師格式）；輸出被攔：200 且 `blocked: true` | 提示攔截，不自動重送 |
 | 個人額度用完 | 429 rate_limited | 提示稍後再試 |
@@ -102,6 +106,11 @@ v1.1 補充：1,536 等實測再談，模板開銷由校正測試量出。在那
 
 以專案裡的 docs/Shared-Specification.md 為準，_brief 原版僅供歷史參考。
 
+v1.2（2026-12-16，Person B）：
+
+- ② 新增免金鑰壓測模式 `OPEN_LOADTEST`（只放行完全沒帶 X-API-Key 的請求，本機預設關、AWS 預設開）；說明 gateway 的金鑰表可來自 `API_KEYS_JSON`，兩者都設時 JSON 為準。
+- ④ 401 那一列補上免金鑰模式的例外。其他段落沒動，A 不用改程式。
+
 v1.1（2026-12-16，Person B）：
 
 - ② 原規則不變；Header 定為 X-API-Key；說明不加第二層金鑰（X-Service-Key），原因是 TA 經 ALB 直接打 gateway，列為已知限制。
@@ -112,6 +121,6 @@ v1.1（2026-12-16，Person B）：
 
 ## 待辦
 
-- AWS 上 gateway 讀 API_KEYS_FILE、對話服務讀 API_KEYS_JSON，兩邊取 key 的方式要對齊。
+- 已解決（v1.2）：AWS 上 gateway 和對話服務都讀同一個 Secrets Manager secret（API_KEYS_JSON）。
 - conversation 和 RDS 的 CDK、服務之間 HTTPS 留到 AWS 會議再決定。
 - 校正測試拿到 llama-server 真實 400 body 後，才加模板過長的 body 比對（屆時再決定是否改回 context_overflow）。
