@@ -36,7 +36,7 @@ from typing import Awaitable, Callable, Dict, List, Optional
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 # ----------------------------------------------------------------------------
@@ -837,19 +837,19 @@ async def chat(req: ChatRequest, request: Request):
 
     # Non-streaming: collect everything, then answer. Note that NO bytes reach
     # the client (or the ALB) until generation finishes. See Break Scenario C.
-    parts = []
-    blocked = None
     async with ticket:  # leaving it releases the slot and settles by ticket.outcome
         try:
-            async for kind, value in generate(req, stats):
-                if kind == "delta":
-                    parts.append(value)
-                    ticket.tokens_received += 1
-                elif kind == "blocked":
-                    blocked = value
+            parts, blocked = await run_unless_disconnected(request, collect(req, stats, ticket))
         except UpstreamError as exc:
             finish_metrics(stats, exc.status)
             return JSONResponse({"error": "upstream", "detail": exc.message}, status_code=exc.status)
+        except ClientDisconnected:
+            # The upstream request is already cancelled; settle input + tokens_received.
+            ticket.outcome = Outcome.CLIENT_DISCONNECTED
+            finish_metrics(stats, CLIENT_CLOSED_STATUS)
+            log(event="client_disconnected", stream=False, user_id=identity.user,
+                tokens_received=ticket.tokens_received)
+            return Response(status_code=CLIENT_CLOSED_STATUS)
         except asyncio.CancelledError:
             ticket.outcome = Outcome.CLIENT_DISCONNECTED
             raise
@@ -864,6 +864,50 @@ async def chat(req: ChatRequest, request: Request):
 
     finish_metrics(stats, 200)
     return {"text": "".join(parts), "blocked": False, **public_stats(stats)}
+
+
+DISCONNECT_POLL_S = 0.1  # how often a non-streaming request checks that its client is still there
+CLIENT_CLOSED_STATUS = 499  # logged only; the client is gone and never sees it
+
+
+class ClientDisconnected(Exception):
+    """The non-streaming client closed its connection before the answer was ready."""
+
+
+async def collect(req: ChatRequest, stats: dict, ticket: Ticket):
+    """Gather a whole answer, counting every delta into ticket.tokens_received."""
+    parts: List[str] = []
+    blocked = None
+    async for kind, value in generate(req, stats):
+        if kind == "delta":
+            parts.append(value)
+            ticket.tokens_received += 1
+        elif kind == "blocked":
+            blocked = value
+    return parts, blocked
+
+
+async def run_unless_disconnected(request: Request, work: Awaitable):
+    """Await `work`, polling request.is_disconnected() meanwhile.
+
+    A non-streaming handler sends nothing until the answer is complete, so the
+    server alone would not notice the client leaving. When it does leave, the
+    work (and with it the upstream request) is cancelled and ClientDisconnected
+    is raised."""
+    task = asyncio.ensure_future(work)
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=DISCONNECT_POLL_S)
+            if done:
+                return task.result()
+            if await request.is_disconnected():
+                task.cancel()
+                await asyncio.wait({task})
+                raise ClientDisconnected()
+    finally:
+        if not task.done():  # the handler itself was cancelled
+            task.cancel()
+            await asyncio.wait({task})
 
 
 def public_stats(stats: dict) -> dict:

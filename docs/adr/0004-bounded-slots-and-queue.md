@@ -55,3 +55,26 @@ flowchart LR
   429 rather than a queue place.
 - The semaphore is not strictly FIFO across the fast path and waiters at the exact moment a
   slot frees; fairness between keys is not guaranteed.
+
+## Addendum: noticing a client that hangs up
+
+### Context
+A client that leaves mid-answer must free its slot at once and pay only input + tokens it
+received (`Outcome.CLIENT_DISCONNECTED`). For `"stream": true` Starlette notices the closed
+connection while sending and cancels the generator, so `Ticket.wrap`'s `finally` closes the
+upstream stream and the ticket (also before the first token: the cancel reaches the pending
+upstream read). A JSON request sends nothing until the answer is complete, so nothing would
+notice the hang-up until the model finished — the slot stayed busy for the whole answer.
+
+### Decision
+`chat()` runs the JSON collection (`collect`) as a task inside `run_unless_disconnected`, which
+waits on it in 0.1 s steps (`DISCONNECT_POLL_S`) and checks `request.is_disconnected()` between
+steps. When the client is gone it cancels the task (closing the upstream request), raises
+`ClientDisconnected`, the handler sets `CLIENT_DISCONNECTED` and leaves `async with ticket`, so
+settlement still happens only in `Ticket.close()`. Status 499 is logged, nothing is sent.
+
+### Alternatives and cost
+- A background watcher on the ASGI `receive` channel: same effect, but competes with Starlette
+  for `receive` messages; polling the public `is_disconnected()` is simpler.
+- Up to 0.1 s of extra busy time after a JSON client leaves, and one wake-up per 0.1 s per
+  waiting JSON request. Thinking tokens are not part of `tokens_received`.
