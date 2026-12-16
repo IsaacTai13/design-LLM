@@ -26,6 +26,9 @@ This folder is also reachable as `docs/skills/verify-design-llm` (a link).
 - Client disconnect: when a client hangs up mid-answer (stream or JSON) the gateway cancels the
   model request (mock `upstream_disconnects` +1), `busy` in `/debug/config` returns to 0 and the
   key pays only input + tokens received. See `features/disconnect-release.md`.
+- Load tests: `scripts/make_artillery_keys.py` writes `load-test/keys.csv` from `LOAD_TEST_API_KEYS`
+  or `--keys-file`; both Artillery YAML files send `X-API-Key` from it; `scripts/measure_throughput.py`
+  reads `MEASURE_API_KEY`. Steps in `docs/RUNBOOK.md`, details in `features/load-test-keys.md`.
 - Not available yet: AWS deployment and load tests through the ALB.
 
 ## Launch
@@ -69,7 +72,9 @@ runs natively on port 8080 as described at the top of `docker-compose.yml`.
    `python -m pytest tests/test_compose.py -v -s` (includes `test_compose_smoke_with_mock`: the
    gateway with compose's own environment and a mock model) and
    `python3 docs/skills/verify-llm-architect/scripts/compose_check.py <run>` (prints the services,
-   the missing-key-file error and `api_keys_loaded`). Launch's `smoke.py` is not needed for this.
+   the missing-key-file error and `api_keys_loaded`, which must equal the non-revoked count in
+   the example, 6). Launch's `smoke.py` is not needed for this. These prove the wiring, not the
+   running containers: record that the Docker steps were not run.
 4. Stop: `docker compose down` (add `-v` only if you also want to delete saved conversations).
 
 Details: `docs/skills/verify-llm-architect/features/compose-stack.md`.
@@ -101,6 +106,18 @@ Details: `docs/skills/verify-llm-architect/features/compose-stack.md`.
 - Key check and limits tests: `python -m pytest tests/test_auth.py tests/test_input_limits.py tests/test_token_counter.py -v`
   (step by step in `docs/skills/verify-llm-architect/features/api-keys-and-limits.md`)
 
+## Load test (壓測)
+
+1. Keys: `python3 scripts/make_artillery_keys.py --keys-file api_keys.json` (takes the 4 `loadtest*`
+   keys), or set `LOAD_TEST_API_KEYS` to your comma-separated keys and run
+   `python3 scripts/make_artillery_keys.py`. Either writes `load-test/keys.csv` (git-ignored).
+   Without a running stack, write into your run folder instead: add `--out <run>/keys.csv`.
+2. With the stack running (`docker compose up --build`): `artillery run --target http://localhost:8000 load-test/load-test.yml`.
+   Record 200, 429, 503 overloaded, 504 timeout and 502 upstream separately (`docs/RUNBOOK.md`).
+3. Measure: set `MEASURE_API_KEY` to a non-revoked key, then
+   `python3 scripts/measure_throughput.py --url http://localhost:8000 --slots 4`.
+4. Without Docker or Artillery: `python -m pytest tests/test_load_test_keys.py tests/test_measure_key.py -v`.
+
 ## Evidence
 
 Text only (an HTTP API, nothing to screenshot): keep `<run>/smoke.txt` (requests and
@@ -111,11 +128,16 @@ responses), `<run>/urls.txt` when you used `serve_with_mock.py`, and pytest's pr
 
 `smoke.py` stops what it starts. `serve_with_mock.py` stops after `--seconds`, or at once when you run
 `python3 docs/skills/verify-llm-architect/scripts/stop_server.py <run>` (same `<run>`), or on Ctrl-C.
-Keep `<run>`.
+After the compose steps, run `docker compose down`. If you created `api_keys.json` at the
+repository root yourself only for this check (it did not exist before), remove it:
+`python3 -c "import os; os.remove('api_keys.json')"`; if it was already there, leave it (it holds
+real keys). Keep `<run>`.
 
 ## Helpers
 
 - `docs/skills/verify-llm-architect/scripts/smoke.py <run>` — one-shot JSON + SSE + 401 + 400 (max_tokens 0/257/1000) + 200 (max_tokens 1/256) + body user_id ignored check, exit 0 on pass.
 - `docs/skills/verify-llm-architect/scripts/serve_with_mock.py <run> [--port 8000] [--seconds 120] [--hold-after N]` — serve mock + gateway for curl; `--hold-after N` makes the mock send N tokens then hold (0 = before the first token) so a client can hang up mid-answer; keeps the mock counters in `<run>/mock_counters.json`.
 - `docs/skills/verify-llm-architect/scripts/compose_check.py <run>` — compose wiring as text evidence without Docker: services with their environment and volumes, the `MODIFIED_FILES` reasons, the gateway's error for a missing key file, and `api_keys_loaded` for a copy of `api_keys.example.json`; saved to `<run>/compose_check.txt`.
+- `docs/skills/verify-llm-architect/scripts/run_logged.py <run> <name> -- <command ...>` — runs the command from the repository root, prints its output and appends the command line, its output and `exit code N` to `<run>/<name>.log`; returns the command's exit code (127 when it cannot start).
+- `docs/skills/verify-llm-architect/scripts/docker_probe.py <run>` — read-only check that Docker can run here (program on PATH, `~/.docker` writable, `docker info` reaches a daemon); saves `<run>/docker_probe.txt`, last line `docker usable: yes` (exit 0) or `docker usable: no (<reason>)` (exit 1). Run it before copying `api_keys.json` for the compose steps.
 - `docs/skills/verify-llm-architect/scripts/stop_server.py <run>` — creates `<run>/stop` so a running `serve_with_mock.py <run>` stops now; prints `asked the server in ... to stop`.

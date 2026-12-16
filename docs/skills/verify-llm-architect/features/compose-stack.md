@@ -51,7 +51,7 @@ them proves the wiring without Docker. Type a literal folder for `<run>` (e.g. `
     `user` and a boolean `revoked`.
   - `test_conversation_loads_key_file`: Person A's key loader, run in a separate process with
     compose's conversation environment and `API_KEYS_FILE` pointing at a copy of
-    `api_keys.example.json`, prints `load_key_table() entries: 3` (the non-revoked keys). A
+    `api_keys.example.json`, prints `load_key_table() entries: 6` (the non-revoked keys). A
     missing package fails the test and names the package.
   - `test_missing_key_file_message`: the gateway exits non-zero for a missing path and for a
     folder; the printed `KeyFileError` line names the path and `api_keys.example.json` and
@@ -72,20 +72,47 @@ them proves the wiring without Docker. Type a literal folder for `<run>` (e.g. `
   each service's environment and volumes; the `MODIFIED_FILES` reasons (docker-compose.yml names
   conversation, db and `API_KEYS_FILE`; main.py names the missing-key-file error); `missing key
   file: exit code 1; main.KeyFileError: API_KEYS_FILE=<path> does not exist: copy
-  api_keys.example.json ...`; and `example key file: exit code 0; api_keys_loaded=3;
-  non-revoked in example=3` (the number `/debug/config` reports, read from the gateway's own
-  `/debug/config` route).
+  api_keys.example.json ...`; and `example key file: exit code 0; api_keys_loaded=6;
+  non-revoked in example=6`. Both numbers must be equal: the first is what the gateway's own
+  `/debug/config` route reports, the second is counted straight from `api_keys.example.json`,
+  which holds 6 non-revoked keys (`alice`, `person-a` and the four load-test keys
+  `loadtest-1`..`loadtest-4`) plus one revoked key that is not counted.
 - Person A's folder unchanged: covered by `test_conversation_untouched` in the first step
   (nothing under `services/conversation/` changed or added since this branch left
   `origin/main`; it is `SKIPPED` only outside a git checkout or without `origin/main`).
-- Copy the key file (Docker steps; only if `api_keys.json` does not exist yet):
+- Keep the console output of the steps: wrap any step's command in
+  `python3 docs/skills/verify-llm-architect/scripts/run_logged.py <run> <name> -- <command ...>`,
+  e.g. `python3 docs/skills/verify-llm-architect/scripts/run_logged.py <run> driving -- python -m pytest tests/test_skeleton.py -v`.
+  It prints the output as usual and appends the command, its output and `exit code N` to
+  `<run>/<name>.log` (use the same `<name>`, e.g. `driving`, for every step to get one log).
+  It returns the command's own exit code. A sandboxed reader puts the runner in front of
+  `run_logged.py` when the wrapped command is `docker`.
+- Check Docker before touching anything (creates nothing at the repository root):
+  `python3 docs/skills/verify-llm-architect/scripts/docker_probe.py <run>` — saves
+  `<run>/docker_probe.txt`; last line `docker usable: yes` (exit 0). A sandboxed reader puts the
+  runner in front of it, alone in its call, because the Docker steps below run through the runner.
+  If it prints `docker usable: no (...)` (`Exit code 1`: no `docker` program, `~/.docker` not
+  writable, or no daemon), stop here and skip every step below; in particular do not
+  copy the key file. The steps above already prove the wiring and the key count with the same
+  gateway code and compose's own environment, but the real containers are not observed, so write
+  "Docker steps not run: <reason from docker_probe.txt>" in your evidence instead of claiming
+  they passed.
+- Copy the key file (only after `docker usable: yes`): first `ls api_keys.json`. If it exists,
+  keep it (it holds someone's real keys) and skip the copy. If `ls` says it does not exist, copy
+  the example and remember that you created it:
   `python3 -c "import shutil; shutil.copyfile('api_keys.example.json', 'api_keys.json')"`
-- Start (Docker, runs in the foreground): `docker compose up --build` — all containers except
-  `inference` (profile `full`) start; `curl -s http://127.0.0.1:8000/debug/config` shows
-  `api_keys_loaded` equal to the number of non-revoked keys in `api_keys.json`. Where Docker
-  cannot run (no daemon, or a sandbox that blocks `~/.docker`), the `compose_check.py` step
-  above is the substitute for this number.
-- Stop: `docker compose down`.
+- Start (Docker, detached so the next step can run):
+  `python3 docs/skills/verify-llm-architect/scripts/run_logged.py <run> docker -- docker compose up --build -d`
+  — all containers except `inference` (profile `full`) start; `<run>/docker.log` keeps the output.
+- Check the key count in the running gateway:
+  `python3 docs/skills/verify-llm-architect/scripts/run_logged.py <run> docker -- curl -s http://127.0.0.1:8000/debug/config`
+  — shows `api_keys_loaded` equal to the number of non-revoked keys in `api_keys.json` (6 for an
+  unchanged copy of the example).
+- Stop: `python3 docs/skills/verify-llm-architect/scripts/run_logged.py <run> docker -- docker compose down`.
+- Cleanup: remove `api_keys.json` only if you created it in the copy step above (it is then just
+  the example's placeholder keys): `python3 -c "import os; os.remove('api_keys.json')"`. If it
+  was there before you started, leave it; if Docker was not usable you never copied it, so there
+  is nothing to remove. It is git-ignored either way, so it is never committed. Keep `<run>`.
 
 ## Gotchas
 
