@@ -14,12 +14,23 @@ strategy sees exactly the same history. Only the final question goes to
 the model. We then check whether the answer contains the expected word.
 
 Strategies:
-  full   send as much history as fits in the 1,536-token budget
-  lastK  send at most the last K question/answer pairs (e.g. last4, last1)
+  recent  newest pairs that fit in the 1,536-token budget ("full" is an alias)
+  hybrid  newest 2 pairs + older pairs relevant to the question (the default
+          in the service, see app/context.py and app/memory.py)
+  lastK   at most the last K question/answer pairs (e.g. last4, last1)
+
+Long conversations (--long N): every case gets N small-talk turns instead of
+its own number, so the fact at turn 1 no longer fits in the budget. This is
+where "recent" forgets and "hybrid" should remember.
+
+Paraphrase cases ("paraphrase": true in cases.json) ask about the fact with
+almost no shared words. Keyword retrieval is expected to miss them; they are
+reported on their own line so the limitation is measured, not hidden.
 
 Usage (from services/conversation, with the gateway running):
   EVAL_API_KEY=<a key> python eval/run_eval.py --gateway http://127.0.0.1:9000
   EVAL_API_KEY=<a key> python eval/run_eval.py --gateway http://<ALB_DNS> --repeat 3
+  EVAL_API_KEY=<a key> python eval/run_eval.py --long 30 --strategies recent,hybrid
 
 Requests are sent one at a time on purpose, so the numbers measure the
 strategy, not a queue we created ourselves.
@@ -45,18 +56,34 @@ HERE = Path(__file__).resolve().parent
 
 
 def parse_strategy(name: str):
-    """'full' -> None (no cap), 'last4' -> 4."""
-    if name == "full":
-        return None
+    """Strategy name -> (memory strategy, max_turns).
+
+    'recent' or 'full' -> ("recent", None), 'last4' -> ("recent", 4),
+    'hybrid' -> ("hybrid", None).
+    """
+    if name in ("recent", "full"):
+        return "recent", None
+    if name == "hybrid":
+        return "hybrid", None
     if name.startswith("last") and name[4:].isdigit():
-        return int(name[4:])
+        return "recent", int(name[4:])
     raise ValueError("unknown strategy: " + name)
 
 
-def build_history(case: dict, small_talk: list) -> list:
-    """The scripted (question, answer) pairs that come before the final question."""
+def build_history(case: dict, small_talk: list, long_turns: int = 0) -> list:
+    """The scripted (question, answer) pairs that come before the final question.
+
+    long_turns > 0 replaces the case's own number of small-talk turns. The 8
+    scripted pairs are reused in rounds, tagged "(round k)" so no two are equal.
+    """
     turns = [(case["fact"], "Got it, I will remember that.")]
-    turns += [tuple(pair) for pair in small_talk[: case["small_talk_turns"]]]
+    n = long_turns or case["small_talk_turns"]
+    for i in range(n):
+        q, a = small_talk[i % len(small_talk)]
+        if i >= len(small_talk):
+            tag = " (round {})".format(i // len(small_talk) + 1)
+            q, a = q + tag, a + tag
+        turns.append((q, a))
     return turns
 
 
@@ -96,7 +123,8 @@ def pct(values, p):
 async def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--gateway", default=os.getenv("GATEWAY_URL", "http://127.0.0.1:9000"))
-    parser.add_argument("--strategies", default="full,last4,last1")
+    parser.add_argument("--strategies", default="recent,hybrid,last4")
+    parser.add_argument("--long", type=int, default=0, help="use this many small-talk turns in every case")
     parser.add_argument("--repeat", type=int, default=1, help="run every case this many times")
     parser.add_argument("--out", default="", help="CSV file for the raw results")
     args = parser.parse_args()
@@ -110,15 +138,17 @@ async def main():
     gateway = GatewayClient(args.gateway)
     rows = []
 
-    print("Gateway: {}   strategies: {}   cases: {}   repeat: {}".format(
-        args.gateway, ", ".join(strategies), len(data["cases"]), args.repeat))
+    print("Gateway: {}   strategies: {}   cases: {}   repeat: {}   small talk: {}".format(
+        args.gateway, ", ".join(strategies), len(data["cases"]), args.repeat,
+        args.long or "per case"))
 
     for rep in range(1, args.repeat + 1):
         for case in data["cases"]:
-            history = build_history(case, data["small_talk"])
+            history = build_history(case, data["small_talk"], args.long)
             for strategy in strategies:
+                memory, max_turns = parse_strategy(strategy)
                 plan = build_context(
-                    history, case["question"], config.MESSAGES_TOKEN_BUDGET, parse_strategy(strategy)
+                    history, case["question"], config.MESSAGES_TOKEN_BUDGET, max_turns, strategy=memory
                 )
                 result = await run_one(gateway, api_key, plan.messages)
                 answer = result["answer"].lower()
@@ -126,9 +156,11 @@ async def main():
                 rows.append({
                     "repeat": rep,
                     "case": case["id"],
+                    "paraphrase": bool(case.get("paraphrase")),
                     "strategy": strategy,
                     "history_turns": plan.turns_used,
-                    "fact_was_sent": plan.turns_used == plan.turns_available,
+                    "recalled_turns": plan.recalled_turns,
+                    "fact_was_sent": any(m["content"] == case["fact"] for m in plan.messages),
                     "est_input_tokens": plan.estimated_tokens,
                     "outcome": result["outcome"],
                     "error": result["error"],
@@ -137,29 +169,34 @@ async def main():
                     "total_ms": result["total_ms"],
                     "answer": result["answer"][:200],
                 })
-                print("  rep {} {:<8} {:<6} turns={} tokens~{:<4} {:<8} correct={} ttft={}ms".format(
-                    rep, case["id"], strategy, plan.turns_used, plan.estimated_tokens,
-                    result["outcome"], correct, result["ttft_ms"]))
+                print("  rep {} {:<12} {:<6} turns={:<2} fact_sent={:<5} tokens~{:<4} {:<8} correct={} ttft={}ms".format(
+                    rep, case["id"], strategy, plan.turns_used, str(rows[-1]["fact_was_sent"]),
+                    plan.estimated_tokens, result["outcome"], correct, result["ttft_ms"]))
 
     await gateway.close()
 
-    # ---- Summary table: one line per strategy ----
-    print("\n{:<8} {:>4} {:>9} {:>9} {:>11} {:>10} {:>10} {:>10}".format(
-        "strategy", "n", "success", "recall", "tokens~p50", "ttft p50", "ttft p95", "total p50"))
+    # ---- Summary table: one line per strategy (and per case kind) ----
+    print("\n{:<8} {:<10} {:>4} {:>9} {:>10} {:>9} {:>11} {:>10} {:>10}".format(
+        "strategy", "cases", "n", "success", "fact sent", "recall", "tokens~p50", "ttft p50", "total p50"))
+    kinds = [("keyword", False), ("paraphrase", True)]
     for strategy in strategies:
-        mine = [r for r in rows if r["strategy"] == strategy]
-        ok = [r for r in mine if r["outcome"] == "complete"]
-        ttfts = [r["ttft_ms"] for r in ok if r["ttft_ms"] is not None]
-        print("{:<8} {:>4} {:>8.0f}% {:>8.0f}% {:>11} {:>8}ms {:>8}ms {:>8}ms".format(
-            strategy,
-            len(mine),
-            100 * len(ok) / len(mine),
-            100 * sum(r["correct"] for r in mine) / len(mine),
-            statistics.median([r["est_input_tokens"] for r in mine]),
-            pct(ttfts, 50),
-            pct(ttfts, 95),
-            pct([r["total_ms"] for r in ok], 50),
-        ))
+        for kind, para in kinds:
+            mine = [r for r in rows if r["strategy"] == strategy and r["paraphrase"] == para]
+            if not mine:
+                continue
+            ok = [r for r in mine if r["outcome"] == "complete"]
+            ttfts = [r["ttft_ms"] for r in ok if r["ttft_ms"] is not None]
+            print("{:<8} {:<10} {:>4} {:>8.0f}% {:>9.0f}% {:>8.0f}% {:>11} {:>8}ms {:>8}ms".format(
+                strategy,
+                kind,
+                len(mine),
+                100 * len(ok) / len(mine),
+                100 * sum(r["fact_was_sent"] for r in mine) / len(mine),
+                100 * sum(r["correct"] for r in mine) / len(mine),
+                statistics.median([r["est_input_tokens"] for r in mine]),
+                pct(ttfts, 50),
+                pct([r["total_ms"] for r in ok], 50),
+            ))
 
     out = Path(args.out) if args.out else HERE / "results" / "eval-{}.csv".format(time.strftime("%Y%m%d-%H%M%S"))
     out.parent.mkdir(parents=True, exist_ok=True)

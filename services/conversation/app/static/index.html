@@ -322,7 +322,9 @@ async function sendMessage(text, clientMsgId) {
     if (ev.type === "status") {
       label = STAGE_TEXT[ev.stage] || "Working...";
       if (ev.stage === "waiting_for_model" && ev.history_turns !== undefined) {
-        label += " (sending " + ev.history_turns + " of " + ev.history_turns_available + " earlier turns)";
+        label += " (sending " + ev.history_turns + " of " + ev.history_turns_available + " earlier turns";
+        if (ev.recalled_turns) label += ", " + ev.recalled_turns + " recalled as relevant";
+        label += ")";
       }
     } else if (ev.type === "delta") {
       if (firstWordAt === null) firstWordAt = performance.now() - t0;

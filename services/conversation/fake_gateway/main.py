@@ -25,6 +25,7 @@ Run it:  uvicorn fake_gateway.main:app --port 9000
 """
 import asyncio
 import json
+import os
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -46,7 +47,9 @@ def reset_state():
         "cancelled": 0,
         "last_request": None,
         "flaky_seen": set(),
-        "delay": 0.05,  # seconds between words; tests set this to 0
+        # Seconds between words. Tests set this to 0; the eval can use
+        # FAKE_DELAY_S=0 so long runs finish in seconds.
+        "delay": float(os.getenv("FAKE_DELAY_S", "0.05")),
     })
 
 
