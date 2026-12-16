@@ -6,7 +6,8 @@ Usage:
 
 Uses <run>/api_keys.json as API_KEYS_FILE (copied from api_keys.example.json
 if it does not exist yet). Writes <run>/urls.txt (gateway and mock URLs) and <run>/gateway.log, serves
-until --seconds pass (or Ctrl-C), then stops both. The mock replies at once
+until --seconds pass, <run>/stop appears (stop_server.py <run> creates it) or
+Ctrl-C, then stops both. The mock replies at once
 (mode 'auto', 4 tokens). Needs the packages in requirements-dev.txt.
 """
 import argparse
@@ -53,12 +54,27 @@ def main():
     gateway_url = "http://127.0.0.1:%d" % args.port
     (run / "urls.txt").write_text("gateway %s\nmock %s\n" % (gateway_url, mock.base_url), encoding="utf-8")
     print("gateway", gateway_url, "mock", mock.base_url, flush=True)
-    timer = threading.Timer(args.seconds, lambda: setattr(server, "should_exit", True))
-    timer.start()
+    stop_file = run / "stop"
+    if stop_file.exists():
+        stop_file.unlink()
+    done = threading.Event()
+
+    def watch():
+        # stop at --seconds or as soon as <run>/stop exists, whichever comes first
+        deadline = threading.Event()
+        timer = threading.Timer(args.seconds, deadline.set)
+        timer.start()
+        while not (deadline.is_set() or done.is_set() or stop_file.exists()):
+            done.wait(0.2)
+        timer.cancel()
+        server.should_exit = True
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
     try:
         server.run()
     finally:
-        timer.cancel()
+        done.set()
         mock.stop()
         print("stopped", flush=True)
 

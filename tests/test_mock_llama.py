@@ -2,6 +2,7 @@
 import threading
 
 import httpx
+import pytest
 
 pytest_plugins = ["tests.fixtures_plugin"]
 
@@ -72,3 +73,18 @@ def test_side_endpoints(mock_llama):
     assert httpx.post(base + "/tokenize", json={"content": "a b"}).json()["tokens"]
     assert mock_llama.control.tokenize_calls == 1
     assert any(s["headers"] for s in mock_llama.control.requests_seen)
+
+
+def test_break_next_resets_mid_answer(mock_llama):
+    ctl = mock_llama.control
+    ctl.mode = "auto"
+    ctl.hold_after_tokens = 1
+    ctl.break_next = True
+    with pytest.raises(httpx.HTTPError):
+        with httpx.Client(timeout=30) as c:
+            with c.stream("POST", mock_llama.base_url + "/v1/chat/completions", json=PAYLOAD) as r:
+                for _ in r.iter_lines():
+                    pass
+    assert ctl.wait_until(lambda: ctl.upstream_disconnects == 1 and ctl.in_flight == 0)
+    assert ctl.break_next is False  # one break only
+    assert httpx.post(mock_llama.base_url + "/v1/chat/completions", json=PAYLOAD).status_code == 200
