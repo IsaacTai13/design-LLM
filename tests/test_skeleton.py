@@ -19,7 +19,7 @@ MODIFIED_FILES = {
     "cdk/cdk.json": "model_bucket replaced by REPLACE_ME so the teacher's S3 bucket name is not reused.",
     "docker-compose.yml": "Comments only: a commented-out conversation service placeholder for Person A.",
     "README.md": "Appended a link to the operate-and-verify skill (docs/skills/verify-llm-architect).",
-    "services/gateway/main.py": "F2: X-API-Key check, max_tokens and input-token limits, identity passed to the RateLimiter hook.",
+    "services/gateway/main.py": "F2: X-API-Key check, max_tokens and input-token limits; F3: per-key token quota (QuotaLedger, 429 rate_limited).",
 }
 
 EXPECTED_KEYS = sorted([
