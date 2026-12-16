@@ -79,7 +79,7 @@ def test_rds(template):
     template.resource_count_is("AWS::RDS::DBInstance", 1)
     template.has_resource_properties("AWS::RDS::DBInstance", {
         "Engine": "postgres", "DBInstanceClass": "db.t4g.micro", "MultiAZ": False,
-        "DeletionProtection": False, "PubliclyAccessible": False})
+        "DeletionProtection": False, "PubliclyAccessible": False, "StorageEncrypted": True})
     db = next(iter(template.find_resources("AWS::RDS::DBInstance").values()))
     assert db["DeletionPolicy"] == "Delete"
 

@@ -396,6 +396,7 @@ class LlmServingStack(Stack):
             publicly_accessible=False,
             deletion_protection=False,
             delete_automated_backups=True,
+            storage_encrypted=True,  # no extra cost; the synth check warns without it
             removal_policy=RemovalPolicy.DESTROY,
             database_name="conversations",
             # No punctuation: the password is put into a postgresql:// URL by the start command below.
