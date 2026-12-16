@@ -163,7 +163,7 @@ aws sts get-caller-identity
 - 免金鑰壓測開關預設是開的：部署期間，任何人不帶金鑰都能用 Gateway，只受額度限制（共用 53,760 tokens／分）。這是為了讓 TA 能照課堂的方式壓測，demo 時間很短（約半小時）可以接受；測完建議關：`cdk deploy -c open_loadtest=false`。報告裡請把它寫成「已知取捨」，和「使用者可以拿自己的金鑰繞過 A 直接打 gateway」放在一起。
 
 ```bash
-# 找放 Qwen3.5-2B 的 bucket：恰好一個符合才用
+# 找放 Qwen3.5-2B 的 bucket：恰好一個符合才用（這一步只是「找」，不會上傳任何東西）
 aws s3 ls
 aws s3 ls s3://<bucket>/models/ | grep -i "Qwen3.5-2B.*gguf"
 
@@ -180,6 +180,20 @@ cdk deploy -c model_bucket=<bucket>
 aws elbv2 describe-target-groups --query "TargetGroups[].[TargetGroupName,TargetGroupArn]" --output text
 aws elbv2 describe-target-health --target-group-arn <推論、Gateway、對話服務各一個 ARN>
 ```
+
+**找不到模型？要自己上傳一次。** 推論服務啟動時會從你帳號的 S3 bucket 把模型檔下載到容器裡，所以模型檔（`Qwen3.5-2B-Q4_K_M.gguf`，約 1.3 GB）必須先放在那裡。這個 bucket 不在 stack 裡，上傳一次之後 `cdk destroy` 也不會刪掉，下次不用再傳（儲存費很小）。如果課堂用過的帳號已經有，上面的 `aws s3 ls` 就會找到，不用再傳。
+
+1. 先在你的電腦上有這個檔案。專案裡沒有它（`models/` 只放說明，`.gguf` 被 git 忽略）；怎麼下載或量化，看老師課堂的 `LOCAL_SETUP.md`。
+2. 建 bucket（名稱全球唯一，區域要和部署的區域一樣）並上傳，檔名和路徑要完全一樣，因為 `cdk/cdk.json` 的 `model_key` 是 `models/Qwen3.5-2B-Q4_K_M.gguf`：
+
+```bash
+aws s3 mb s3://<你的 bucket 名稱> --region <region>
+aws s3 cp <本機路徑>/Qwen3.5-2B-Q4_K_M.gguf s3://<你的 bucket 名稱>/models/Qwen3.5-2B-Q4_K_M.gguf
+# 或用老師給的腳本（要先 pip install -r scripts/requirements.txt）：
+python3 scripts/seed.py --file <本機路徑>/Qwen3.5-2B-Q4_K_M.gguf --bucket <你的 bucket 名稱> --key models/Qwen3.5-2B-Q4_K_M.gguf
+```
+
+3. 再執行上面的 `cdk deploy -c model_bucket=<你的 bucket 名稱>`。上傳 1.3 GB 要幾分鐘，看你的網路。
 
 ### 7.3 三種金鑰驗收
 
