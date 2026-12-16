@@ -1,7 +1,9 @@
 # Features
 
-- [Chat through the gateway with the mock model](chat-gateway.md) — `POST /v1/chat` JSON and SSE, `/debug/*` (proven 2026-12-15 at 0cc212d5c43a)
+- [Chat through the gateway with the mock model](chat-gateway.md) — `POST /v1/chat` JSON and SSE, `/debug/*` (proven 2026-12-15 at 85f9254741a2)
+
+- [API key check and per-request limits](api-keys-and-limits.md) — `X-API-Key`, 401 and 400 rejections (proven 2026-12-15 at 85f9254741a2)
 
 ## Not available
 
-- API key check (401 invalid_api_key), input/output limits (400 context_overflow), per-key quota (429 rate_limited), queue limit (503 overloaded): later features.
+- Per-key quota (429 rate_limited) and queue limit (503 overloaded): later features.

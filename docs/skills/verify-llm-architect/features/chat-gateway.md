@@ -12,16 +12,17 @@ A client (Person A's service, the TA's Artillery run) sends `POST /v1/chat` with
 
 ## Driving it
 
-Preconditions: packages from `requirements-dev.txt` installed; see `docs/skills/verify-design-llm/SKILL.md` `## Launch`.
+Preconditions: packages from `requirements-dev.txt` installed; see `docs/skills/verify-llm-architect/SKILL.md` `## Launch`.
 
-- Run the one-shot check: `python3 docs/skills/verify-design-llm/scripts/smoke.py .verify-runs/run-1` — prints both responses and `RESULT PASS`; `.verify-runs/run-1/smoke.txt` holds them.
+- Run the one-shot check: `python3 docs/skills/verify-llm-architect/scripts/smoke.py <run>` (type a literal folder for `<run>`, e.g. `.verify-runs/run-1`) — prints both responses and `RESULT PASS`; `<run>/smoke.txt` holds them.
 - Run the regression tests: `python -m pytest tests/test_regression.py -v` — `test_json_fields`, `test_sse_events`, `test_debug_slots`, `test_debug_config` pass.
 
 ## Gotchas
 
+- Requests need a valid `X-API-Key` (see [api-keys-and-limits.md](api-keys-and-limits.md)).
 - The gateway reads env vars at import time; the helpers load a fresh copy after setting them.
 - The mock holds every completion until `release(n)` unless `mode = "auto"`.
 
 ## Code
 
-`services/gateway/main.py` (teacher's, unchanged), `tests/mock_llama/`, `tests/gateway_server.py`, `tests/fixtures_plugin.py` (the fixtures; `tests/conftest.py` re-exports them, and test modules load them with `pytest_plugins` so they work even under `pytest --noconftest`).
+`services/gateway/main.py` (teacher's, extended with the key check), `tests/mock_llama/`, `tests/gateway_server.py`, `tests/fixtures_plugin.py` (the fixtures; `tests/conftest.py` re-exports them, and test modules load them with `pytest_plugins` so they work even under `pytest --noconftest`).
