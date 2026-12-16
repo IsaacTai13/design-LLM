@@ -1,25 +1,149 @@
 {
-  "_about": "Each case: the user states a fact in turn 1, then some small talk, then asks about the fact. 'expected' = any of these words in the answer counts as correct.",
-  "small_talk": [
-    ["What is a load balancer in one sentence?", "A load balancer spreads incoming requests across several servers so no single server is overwhelmed and the service stays available."],
-    ["Give me one tip for writing clear commit messages.", "Start with a short summary line in the imperative mood, such as 'Fix login timeout', and explain the why in the body if needed."],
-    ["What is the difference between a process and a thread?", "A process has its own memory space, while threads inside one process share memory, which makes them cheaper to create but easier to break with shared state."],
-    ["Explain caching in one sentence.", "Caching keeps a copy of data that is expensive to fetch or compute close to where it is needed, so repeated requests are faster."],
-    ["What does HTTP status 429 mean?", "HTTP 429 means Too Many Requests: the client has sent more requests than the server allows in a given time window."],
-    ["Name one benefit of using containers.", "Containers package an application with its dependencies, so it runs the same way on a laptop and in production."],
-    ["What is eventual consistency?", "Eventual consistency means replicas may disagree for a short time after a write, but they all converge to the same value if no new writes arrive."],
-    ["Why do we use indexes in a database?", "Indexes let the database find matching rows without scanning the whole table, which makes reads much faster at the cost of slower writes and extra storage."]
+ "_about": "Each case: the user states a fact in turn 1, then some small talk, then asks about the fact. 'expected' = any of these words in the answer counts as correct. 'paraphrase': true marks a question that shares almost no words with the fact (keyword retrieval is expected to miss it).",
+ "small_talk": [
+  [
+   "What is a load balancer in one sentence?",
+   "A load balancer spreads incoming requests across several servers so no single server is overwhelmed and the service stays available."
   ],
-  "cases": [
-    {"id": "dog",       "fact": "My dog's name is Biscuit.",                        "small_talk_turns": 2, "question": "What is my dog's name?",                        "expected": ["biscuit"]},
-    {"id": "school",    "fact": "I study at Northeastern University in Boston.",    "small_talk_turns": 3, "question": "Which university do I study at?",               "expected": ["northeastern"]},
-    {"id": "color",     "fact": "My favorite color is teal.",                       "small_talk_turns": 4, "question": "What is my favorite color?",                    "expected": ["teal"]},
-    {"id": "city",      "fact": "I was born in Taipei.",                            "small_talk_turns": 5, "question": "Which city was I born in?",                     "expected": ["taipei"]},
-    {"id": "locker",    "fact": "My locker code is 4817.",                          "small_talk_turns": 6, "question": "What is my locker code?",                       "expected": ["4817"]},
-    {"id": "sister",    "fact": "My sister is called Marisol.",                     "small_talk_turns": 7, "question": "What is my sister's name?",                     "expected": ["marisol"]},
-    {"id": "allergy",   "fact": "I am allergic to peanuts.",                        "small_talk_turns": 3, "question": "What food am I allergic to?",                   "expected": ["peanut"]},
-    {"id": "project",   "fact": "My final project is called Design Claude.",        "small_talk_turns": 5, "question": "What is my final project called?",              "expected": ["design claude"]},
-    {"id": "car",       "fact": "I drive a red Subaru.",                            "small_talk_turns": 6, "question": "What brand of car do I drive?",                 "expected": ["subaru"]},
-    {"id": "meeting",   "fact": "My meeting with Professor Lee is on Friday.",      "small_talk_turns": 8, "question": "On which day is my meeting with Professor Lee?", "expected": ["friday"]}
+  [
+   "Give me one tip for writing clear commit messages.",
+   "Start with a short summary line in the imperative mood, such as 'Fix login timeout', and explain the why in the body if needed."
+  ],
+  [
+   "What is the difference between a process and a thread?",
+   "A process has its own memory space, while threads inside one process share memory, which makes them cheaper to create but easier to break with shared state."
+  ],
+  [
+   "Explain caching in one sentence.",
+   "Caching keeps a copy of data that is expensive to fetch or compute close to where it is needed, so repeated requests are faster."
+  ],
+  [
+   "What does HTTP status 429 mean?",
+   "HTTP 429 means Too Many Requests: the client has sent more requests than the server allows in a given time window."
+  ],
+  [
+   "Name one benefit of using containers.",
+   "Containers package an application with its dependencies, so it runs the same way on a laptop and in production."
+  ],
+  [
+   "What is eventual consistency?",
+   "Eventual consistency means replicas may disagree for a short time after a write, but they all converge to the same value if no new writes arrive."
+  ],
+  [
+   "Why do we use indexes in a database?",
+   "Indexes let the database find matching rows without scanning the whole table, which makes reads much faster at the cost of slower writes and extra storage."
   ]
+ ],
+ "cases": [
+  {
+   "id": "dog",
+   "fact": "My dog's name is Biscuit.",
+   "small_talk_turns": 2,
+   "question": "What is my dog's name?",
+   "expected": [
+    "biscuit"
+   ]
+  },
+  {
+   "id": "school",
+   "fact": "I study at Northeastern University in Boston.",
+   "small_talk_turns": 3,
+   "question": "Which university do I study at?",
+   "expected": [
+    "northeastern"
+   ]
+  },
+  {
+   "id": "color",
+   "fact": "My favorite color is teal.",
+   "small_talk_turns": 4,
+   "question": "What is my favorite color?",
+   "expected": [
+    "teal"
+   ]
+  },
+  {
+   "id": "city",
+   "fact": "I was born in Taipei.",
+   "small_talk_turns": 5,
+   "question": "Which city was I born in?",
+   "expected": [
+    "taipei"
+   ]
+  },
+  {
+   "id": "locker",
+   "fact": "My locker code is 4817.",
+   "small_talk_turns": 6,
+   "question": "What is my locker code?",
+   "expected": [
+    "4817"
+   ]
+  },
+  {
+   "id": "sister",
+   "fact": "My sister is called Marisol.",
+   "small_talk_turns": 7,
+   "question": "What is my sister's name?",
+   "expected": [
+    "marisol"
+   ]
+  },
+  {
+   "id": "allergy",
+   "fact": "I am allergic to peanuts.",
+   "small_talk_turns": 3,
+   "question": "What food am I allergic to?",
+   "expected": [
+    "peanut"
+   ]
+  },
+  {
+   "id": "project",
+   "fact": "My final project is called Design Claude.",
+   "small_talk_turns": 5,
+   "question": "What is my final project called?",
+   "expected": [
+    "design claude"
+   ]
+  },
+  {
+   "id": "car",
+   "fact": "I drive a red Subaru.",
+   "small_talk_turns": 6,
+   "question": "What brand of car do I drive?",
+   "expected": [
+    "subaru"
+   ]
+  },
+  {
+   "id": "meeting",
+   "fact": "My meeting with Professor Lee is on Friday.",
+   "small_talk_turns": 8,
+   "question": "On which day is my meeting with Professor Lee?",
+   "expected": [
+    "friday"
+   ]
+  },
+  {
+   "id": "allergy-para",
+   "fact": "I am allergic to peanuts.",
+   "small_talk_turns": 3,
+   "question": "Which snack should I avoid at the party?",
+   "expected": [
+    "peanut"
+   ],
+   "paraphrase": true
+  },
+  {
+   "id": "car-para",
+   "fact": "I drive a red Subaru.",
+   "small_talk_turns": 6,
+   "question": "What vehicle do I own?",
+   "expected": [
+    "subaru"
+   ],
+   "paraphrase": true
+  }
+ ]
 }
