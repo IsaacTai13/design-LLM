@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Start the mock llama-server and the gateway together, for manual driving.
+
+Usage:
+  python3 docs/skills/verify-design-llm/scripts/serve_with_mock.py <run> [--port 8000] [--seconds 120]
+
+Writes <run>/urls.txt (gateway and mock URLs) and <run>/gateway.log, serves
+until --seconds pass (or Ctrl-C), then stops both. The mock replies at once
+(mode 'auto', 4 tokens). Needs the packages in requirements-dev.txt.
+"""
+import argparse
+import os
+import sys
+import threading
+from pathlib import Path
+
+
+def repo_root():
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        if (parent / ".git").exists():
+            return parent
+    raise SystemExit("cannot find the repository root (.git)")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("run")
+    ap.add_argument("--port", type=int, default=8000)
+    ap.add_argument("--seconds", type=float, default=120)
+    args = ap.parse_args()
+    root = repo_root()
+    sys.path.insert(0, str(root))
+    run = Path(args.run).resolve()
+    run.mkdir(parents=True, exist_ok=True)
+
+    from tests.mock_llama import start_mock_llama
+
+    mock = start_mock_llama()
+    mock.control.mode = "auto"
+    os.environ.update({"INFERENCE_URL": mock.base_url, "EMIT_METRICS": "false", "EXPOSE_DEBUG": "true"})
+
+    import uvicorn
+    from tests.gateway_server import load_gateway_module
+
+    module = load_gateway_module()
+    server = uvicorn.Server(uvicorn.Config(module.app, host="127.0.0.1", port=args.port, log_level="info"))
+    gateway_url = "http://127.0.0.1:%d" % args.port
+    (run / "urls.txt").write_text("gateway %s\nmock %s\n" % (gateway_url, mock.base_url), encoding="utf-8")
+    print("gateway", gateway_url, "mock", mock.base_url, flush=True)
+    timer = threading.Timer(args.seconds, lambda: setattr(server, "should_exit", True))
+    timer.start()
+    try:
+        server.run()
+    finally:
+        timer.cancel()
+        mock.stop()
+        print("stopped", flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,7 @@
+{
+  "app": "python3 app.py",
+  "context": {
+    "model_bucket": "REPLACE_ME",
+    "model_key": "models/Qwen3.5-2B-Q4_K_M.gguf"
+  }
+}
