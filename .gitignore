@@ -1,0 +1,10 @@
+_brief/
+models/*.gguf
+api_keys.json
+load-test/keys.csv
+.venv/
+__pycache__/
+.pytest_cache/
+.verify-runs/
+cdk/cdk.context.json
+cdk/cdk.out/
