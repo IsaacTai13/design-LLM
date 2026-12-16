@@ -43,6 +43,12 @@ def test_deploy_steps():
         assert part in text, part
 
 
+def test_the_model_upload_is_explained():
+    text = _section("7.2")
+    for part in ("aws s3 mb", "aws s3 cp", "models/Qwen3.5-2B-Q4_K_M.gguf", "scripts/seed.py", "model_key"):
+        assert part in text, part
+
+
 def test_three_key_checks():
     text = _section("7.3")
     assert text.count("curl ") >= 3
