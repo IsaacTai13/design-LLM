@@ -9,7 +9,8 @@ Request path for POST /v1/chat (fixed order, see docs/ARCHITECTURE.md):
   4. SafetyFilter.output   (checked as text accumulates)
   5. Emit metrics (CloudWatch Embedded Metric Format on stdout)
 
-Rejections use error_response(ErrorCode): 401 invalid_api_key, 400 context_overflow.
+Rejections use error_response(ErrorCode): 401 invalid_api_key, 400 context_overflow,
+429 rate_limited (per-key token quota, fixed 60 s windows, see QuotaLedger).
 
 The API is stateless: the client sends the full conversation each time, the
 same way the real Claude Messages API works. A conversation store is a
@@ -22,6 +23,7 @@ import json
 import math
 import os
 import re
+import threading
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -42,6 +44,7 @@ class Settings:
     token_counter: str = "estimate"  # estimate | llama
     max_tokens_limit: int = 256
     max_input_tokens: int = 1536
+    quota_tokens_per_min: int = 10000
 
 
 def load_settings() -> Settings:
@@ -53,7 +56,18 @@ def load_settings() -> Settings:
         inference_url=os.environ.get("INFERENCE_URL", Settings.inference_url),
         api_keys_file=os.environ.get("API_KEYS_FILE", ""),
         token_counter=counter,
+        quota_tokens_per_min=_positive_int_env("QUOTA_TOKENS_PER_MIN", Settings.quota_tokens_per_min),
     )
+
+
+def _positive_int_env(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    value = int(raw)
+    if value <= 0:
+        raise ValueError("{} must be a positive integer".format(name))
+    return value
 
 
 INFERENCE_URL = load_settings().inference_url
@@ -191,17 +205,117 @@ class KeyStore:
 
 
 # ----------------------------------------------------------------------------
-# Hook: rate limiting (STUDENT EXTENSION)
+# QuotaLedger: per-key token quota in fixed 60 s windows (only writer of windows)
+# ----------------------------------------------------------------------------
+QUOTA_WINDOW_S = 60
+
+
+class RateLimited(Exception):
+    """The key has too little quota left in the current window (-> 429)."""
+
+
+@dataclass(frozen=True)
+class Reservation:
+    key_id: str
+    window_start: float
+    input_tokens: int
+    reserved: int  # max_tokens + input_tokens
+
+
+@dataclass
+class QuotaWindow:
+    start: float
+    used: int = 0
+
+
+class QuotaLedger:
+    """Reserve max_tokens + input before upstream, settle to input + output after.
+
+    Keyed by ApiKeyIdentity.key_id only. Settling a reservation from a window
+    that has already ended does nothing, so it never touches the new window."""
+
+    def __init__(self, clock: Callable[[], float], default_limit: int):
+        self._clock = clock
+        self._default_limit = default_limit
+        self._windows: Dict[str, QuotaWindow] = {}
+        self._lock = threading.Lock()
+
+    def _window_start(self) -> float:
+        return math.floor(self._clock() / QUOTA_WINDOW_S) * QUOTA_WINDOW_S
+
+    def _current(self, key_id: str) -> QuotaWindow:
+        start = self._window_start()
+        win = self._windows.get(key_id)
+        if win is None or win.start != start:
+            win = QuotaWindow(start)
+            self._windows[key_id] = win
+        return win
+
+    def limit(self, identity: ApiKeyIdentity) -> int:
+        return identity.tokens_per_minute or self._default_limit
+
+    def reserve(self, identity: ApiKeyIdentity, max_tokens: int, input_tokens: int) -> Reservation:
+        amount = max_tokens + input_tokens
+        with self._lock:
+            win = self._current(identity.key_id)
+            if win.used + amount > self.limit(identity):
+                raise RateLimited(identity.key_id)
+            win.used += amount
+            return Reservation(identity.key_id, win.start, input_tokens, amount)
+
+    def settle(self, identity: ApiKeyIdentity, reservation: Reservation, output_tokens: int) -> None:
+        """Charge input + actual output; give back reserved - charged."""
+        self._give_back(reservation, reservation.reserved - (reservation.input_tokens + output_tokens))
+
+    def refund_all(self, identity: ApiKeyIdentity, reservation: Reservation) -> None:
+        self._give_back(reservation, reservation.reserved)
+
+    def _give_back(self, reservation: Reservation, amount: int) -> None:
+        with self._lock:
+            win = self._current(reservation.key_id)
+            if win.start == reservation.window_start:
+                win.used = max(0, win.used - amount)
+
+    def used(self, key_id: str) -> int:
+        with self._lock:
+            win = self._windows.get(key_id)
+            return win.used if win is not None and win.start == self._window_start() else 0
+
+
+# ----------------------------------------------------------------------------
+# Hook: rate limiting
 # ----------------------------------------------------------------------------
 class RateLimiter:
-    async def check(self, req: "ChatRequest", identity: ApiKeyIdentity, input_tokens: int):
-        """Return None to allow the request (no quota system yet)."""
+    async def check(self, req: "ChatRequest", identity: ApiKeyIdentity, input_tokens: int) -> Optional[Reservation]:
+        """Return a Reservation (or None when nothing was reserved); raise RateLimited to reject."""
         raise NotImplementedError
 
 
 class NoopRateLimiter(RateLimiter):
     async def check(self, req, identity, input_tokens):
         return None
+
+
+class QuotaRateLimiter(RateLimiter):
+    def __init__(self, ledger: QuotaLedger):
+        self.ledger = ledger
+
+    async def check(self, req, identity, input_tokens):
+        return self.ledger.reserve(identity, req.max_tokens, input_tokens)
+
+
+def close_reservation(gw: "GatewayState", identity: ApiKeyIdentity,
+                      reservation: Optional[Reservation], output_tokens: Optional[int]) -> None:
+    """The one place a reservation ends; call it from a finally block.
+
+    output_tokens=None means nothing was produced for the user (upstream
+    failure, input blocked): the whole reservation goes back."""
+    if reservation is None:
+        return
+    if output_tokens is None:
+        gw.ledger.refund_all(identity, reservation)
+    else:
+        gw.ledger.settle(identity, reservation, output_tokens)
 
 
 # ----------------------------------------------------------------------------
@@ -398,19 +512,22 @@ class GatewayState:
     count_tokens: Callable[[List[Message]], Awaitable[int]]
     limiter: RateLimiter
     clock: Callable[[], float]
+    ledger: QuotaLedger
 
 
-def build_state(settings: Settings, *, clock=time.monotonic, count_tokens=None, limiter=None) -> GatewayState:
+def build_state(settings: Settings, *, clock=time.time, count_tokens=None, limiter=None) -> GatewayState:
     if count_tokens is None:
         count_tokens = (
             make_llama_counter(settings.inference_url) if settings.token_counter == "llama" else estimate_count
         )
+    ledger = QuotaLedger(clock, settings.quota_tokens_per_min)
     return GatewayState(
         settings=settings,
         keys=KeyStore.from_file(settings.api_keys_file),
         count_tokens=count_tokens,
-        limiter=limiter if limiter is not None else NoopRateLimiter(),
+        limiter=limiter if limiter is not None else QuotaRateLimiter(ledger),
         clock=clock,
+        ledger=ledger,
     )
 
 
@@ -560,12 +677,17 @@ async def chat(req: ChatRequest, request: Request):
     if input_tokens > gw.settings.max_input_tokens:
         return error_response(ErrorCode.CONTEXT_OVERFLOW)
 
-    # 1. Rate limit (hook)
-    await gw.limiter.check(req, identity, input_tokens)
+    # 1. Per-key quota: reserve max_tokens + input_tokens, or 429
+    try:
+        reservation = await gw.limiter.check(req, identity, input_tokens)
+    except RateLimited:
+        log(event="rate_limited", user_id=identity.user, key_id=identity.key_id)
+        return error_response(ErrorCode.RATE_LIMITED)
 
     # 2. Input safety
     reason = safety.check_input([m.model_dump() for m in req.messages])
     if reason:
+        close_reservation(gw, identity, reservation, None)
         emit_metrics(SafetyBlocks=1)
         log(event="safety_block", stage="input", user_id=identity.user, reason=reason)
         return JSONResponse({"error": "blocked", "reason": reason}, status_code=400)
@@ -581,7 +703,7 @@ async def chat(req: ChatRequest, request: Request):
 
     if req.stream:
         return StreamingResponse(
-            stream_events(req, stats), media_type="text/event-stream"
+            stream_events(req, stats, gw, identity, reservation), media_type="text/event-stream"
         )
 
     # Non-streaming: collect everything, then answer. Note that NO bytes reach
@@ -589,16 +711,20 @@ async def chat(req: ChatRequest, request: Request):
     status = 200
     parts = []
     blocked = None
+    produced = None  # output tokens to settle; None refunds the whole reservation
     try:
         async for kind, value in generate(req, stats):
             if kind == "delta":
                 parts.append(value)
             elif kind == "blocked":
                 blocked = value
+        produced = stats["output_tokens"]
     except UpstreamError as exc:
         status = exc.status
         finish_metrics(stats, status)
         return JSONResponse({"error": "upstream", "detail": exc.message}, status_code=status)
+    finally:
+        close_reservation(gw, identity, reservation, produced)
 
     if blocked:
         emit_metrics(SafetyBlocks=1)
@@ -624,7 +750,8 @@ def sse(obj: dict) -> str:
     return "data: {}\n\n".format(json.dumps(obj))
 
 
-async def stream_events(req: ChatRequest, stats: dict):
+async def stream_events(req: ChatRequest, stats: dict, gw: GatewayState,
+                        identity: ApiKeyIdentity, reservation: Optional[Reservation]):
     status = 200
     try:
         async for kind, value in generate(req, stats):
@@ -642,6 +769,9 @@ async def stream_events(req: ChatRequest, stats: dict):
         yield sse({"type": "error", "error": "upstream", "status": exc.status, "detail": exc.message})
     finally:
         finish_metrics(stats, status)
+        # Upstream failure refunds everything; completion, output block or a
+        # client hang-up settles on the tokens produced so far.
+        close_reservation(gw, identity, reservation, stats["output_tokens"] if status == 200 else None)
     yield sse({"type": "done", **public_stats(stats)})
 
 
@@ -674,6 +804,7 @@ async def debug_config(request: Request):
         "token_counter": settings.token_counter,
         "max_tokens_limit": settings.max_tokens_limit,
         "max_input_tokens": settings.max_input_tokens,
+        "quota_tokens_per_min": settings.quota_tokens_per_min,
         "api_keys_loaded": len(request.app.state.gw.keys),
         "inference_read_timeout_s": INFERENCE_READ_TIMEOUT_S,
         "safety_mode": SAFETY_MODE,

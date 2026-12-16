@@ -17,7 +17,10 @@ This folder is also reachable as `docs/skills/verify-design-llm` (a link).
 - API key check: `POST /v1/chat` needs an `X-API-Key` header whose key is in the file named
   by `API_KEYS_FILE` and not revoked; otherwise 401 `{"error":"invalid_api_key"}`.
   `max_tokens` outside 1–256 or input over 1,536 tokens gives 400 `{"error":"context_overflow"}`.
-- Not available yet: per-key quota (429), queue limit (503).
+- Per-key quota: each key may use `QUOTA_TOKENS_PER_MIN` tokens (default 10000; a key's
+  `tokens_per_minute` overrides it) per 60-second fixed window; over it gives 429
+  `{"error":"rate_limited"}`. See `features/per-key-quota.md`.
+- Not available yet: queue limit (503).
 
 ## Launch
 
