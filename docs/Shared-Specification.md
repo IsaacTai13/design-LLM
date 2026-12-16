@@ -14,7 +14,7 @@ v1.1（2026-12-16）以 v1 為底，回應 Person A 的對照筆記（docs/spec-
 
 v1.1 補充：Header 名稱定為 `X-API-Key`。對話服務呼叫 gateway 時轉交使用者自己的金鑰，不使用整個服務共用的一把金鑰。
 
-v1.1 補充（單一金鑰）：Person A 提議另加一層服務金鑰 `X-Service-Key`，用來證明請求經過 A。這一版不加第二層金鑰，gateway 不檢查也不要求這個 Header。原因：TA 的 Artillery 壓測經 ALB 直接打 gateway，若 gateway 要求服務金鑰，就得把它交給壓測環境，第二層就失去意義。因此「使用者可以拿自己的金鑰繞過 A 直接呼叫 gateway」列為已知限制，雙層設計寫進報告當作未來改進。
+v1.1 補充（單一金鑰）：Person A 提議另加一層服務金鑰 `X-Service-Key`，用來證明請求經過 A。這一版不加第二層金鑰，gateway 不檢查也不要求這個 Header。原因：TA 的 Artillery 壓測經 ALB 直接打 gateway，若 gateway 要求服務金鑰，就得把它交給壓測環境，第二層就失去意義。因此「使用者可以拿自己的金鑰繞過 A 直接呼叫 gateway」列為已知限制，雙層設計寫進報告當作未來改進。同一類的已知取捨還有一條（v1.2）：部署時 `OPEN_LOADTEST` 預設開，任何人不帶金鑰也能用 gateway，只受壓測額度限制；demo 只開短時間，測完用 `-c open_loadtest=false` 關掉。
 
 v1.2 補充（免金鑰壓測模式）：gateway 有一個開關 `OPEN_LOADTEST`，是為了讓 TA 能照課堂的方式（Artillery 設定不帶任何金鑰）壓測。開啟時，**沒有帶 X-API-Key 這個 Header** 的請求會以 `open-loadtest` 的身分被接受，額度等於 TA 專用金鑰（`OPEN_LOADTEST_TOKENS_PER_MIN`，預設 53,760）；帶了但是錯的、已撤銷的或空字串的金鑰仍然回 401。本機預設關閉，部署到 AWS 時預設開啟。Body 的 user_id 一樣被忽略。A 不受影響：A 永遠轉交使用者自己的金鑰。
 

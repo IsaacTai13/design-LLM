@@ -59,6 +59,7 @@ def test_gateway_gets_its_settings_and_the_key_secret(template):
         "OPEN_LOADTEST": "true", "OPEN_LOADTEST_TOKENS_PER_MIN": "53760"}
     assert "design-llm/api-keys" in json.dumps(_secrets(gateway)["API_KEYS_JSON"])
     assert "INFERENCE_URL" in env  # the teacher's own settings are still there
+    assert env["SAFETY_MODE"] == "input_output"  # not the teacher's off: the demo must not leak the secret word
 
 
 def test_teacher_resources_kept(template):
@@ -102,6 +103,24 @@ def test_conversation_service(template):
                  if "GenerateSecretString" in s["Properties"]]
     assert len(generated) == 1 and generated[0]["GenerateStringKey"] == "password"
     assert all(c in generated[0]["ExcludeCharacters"] for c in "@:/?#%")
+
+
+def test_safety_mode_can_still_be_turned_off():
+    _, gateway = _containers(_synth(safety_mode="off"), "Gateway")
+    assert _env(gateway)["SAFETY_MODE"] == "off"
+
+
+def test_circuit_breaker_only_on_our_service(template):
+    """A failed start must not hold the deploy for hours; the teacher's two services stay untouched."""
+    with_breaker, without = [], []
+    for service in template.find_resources("AWS::ECS::Service").values():
+        config = service["Properties"].get("DeploymentConfiguration", {})
+        breaker = config.get("DeploymentCircuitBreaker")
+        task = json.dumps(service["Properties"]["TaskDefinition"])
+        (with_breaker if breaker else without).append((task, breaker))
+    assert len(with_breaker) == 1 and "Conversation" in with_breaker[0][0]
+    assert with_breaker[0][1] == {"Enable": True, "Rollback": True}
+    assert len(without) == 2 and not any("Conversation" in task for task, _ in without)
 
 
 def test_gateway_count_must_be_one():
