@@ -50,6 +50,30 @@ replace every placeholder key with your own long random value, and start the gat
 every request gets 401. `TOKEN_COUNTER=llama` counts input with the upstream `/tokenize`
 instead of the built-in estimate.
 
+## Launch the whole stack with docker compose (用 compose 啟動整套)
+
+Gateway, Person A's conversation service (port 8001) and its PostgreSQL `db` (port 5433) start
+together from the root `docker-compose.yml`. Both services read the same key file, mounted
+read-only at `/run/keys/api_keys.json` from `./api_keys.json`. Needs Docker; the model server
+runs natively on port 8080 as described at the top of `docker-compose.yml`.
+
+1. Only if `api_keys.json` does not exist yet at the repository root (this overwrites it):
+   copy the example: `python3 -c "import shutil; shutil.copyfile('api_keys.example.json', 'api_keys.json')"`,
+   then replace each placeholder key in `api_keys.json` with your own long random value.
+2. `docker compose up --build` — gateway on `http://127.0.0.1:8000`, conversation on
+   `http://127.0.0.1:8001`. Without `./api_keys.json` compose refuses to start
+   (`bind.create_host_path: false`); if the gateway is started with `API_KEYS_FILE` pointing at a
+   missing file or a folder it exits at once with a message naming that path and
+   `api_keys.example.json`.
+3. Without Docker (or where a sandbox blocks `~/.docker`), check the wiring instead:
+   `python -m pytest tests/test_compose.py -v -s` (includes `test_compose_smoke_with_mock`: the
+   gateway with compose's own environment and a mock model) and
+   `python3 docs/skills/verify-llm-architect/scripts/compose_check.py <run>` (prints the services,
+   the missing-key-file error and `api_keys_loaded`). Launch's `smoke.py` is not needed for this.
+4. Stop: `docker compose down` (add `-v` only if you also want to delete saved conversations).
+
+Details: `docs/skills/verify-llm-architect/features/compose-stack.md`.
+
 ## Doctor
 
 - `python -m pytest tests/test_skeleton.py -q` — the teacher files are the right, unmodified
@@ -93,4 +117,5 @@ Keep `<run>`.
 
 - `docs/skills/verify-llm-architect/scripts/smoke.py <run>` — one-shot JSON + SSE + 401 + 400 (max_tokens 0/257/1000) + 200 (max_tokens 1/256) + body user_id ignored check, exit 0 on pass.
 - `docs/skills/verify-llm-architect/scripts/serve_with_mock.py <run> [--port 8000] [--seconds 120] [--hold-after N]` — serve mock + gateway for curl; `--hold-after N` makes the mock send N tokens then hold (0 = before the first token) so a client can hang up mid-answer; keeps the mock counters in `<run>/mock_counters.json`.
+- `docs/skills/verify-llm-architect/scripts/compose_check.py <run>` — compose wiring as text evidence without Docker: services with their environment and volumes, the `MODIFIED_FILES` reasons, the gateway's error for a missing key file, and `api_keys_loaded` for a copy of `api_keys.example.json`; saved to `<run>/compose_check.txt`.
 - `docs/skills/verify-llm-architect/scripts/stop_server.py <run>` — creates `<run>/stop` so a running `serve_with_mock.py <run>` stops now; prints `asked the server in ... to stop`.
