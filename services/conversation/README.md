@@ -10,9 +10,11 @@ browser --(X-API-Key)--> conversation service --(same X-API-Key)--> B's gateway 
 
 - **Isolation**: each API key maps to one user; every SQL query filters by that user.
   Someone else's conversation id returns 404, never its content.
-- **Memory**: before each question we load earlier *complete* Q&A pairs and keep the
-  newest ones that fit a 1,536-token budget (Shared-Specification section 3). The current
-  question is never cut; if it alone is too long, the user is asked to shorten it.
+- **Memory**: before each question we load earlier *complete* Q&A pairs and choose what
+  fits a 1,536-token budget (Shared-Specification section 3): the newest 2 pairs, then
+  older pairs **relevant to the question** (BM25 keyword retrieval over the chat history,
+  a small RAG step), then more recent pairs. The current question is never cut; if it
+  alone is too long, the user is asked to shorten it.
 - **Streaming**: the answer is relayed word by word (SSE). Stop closes the connection to B
   so the model slot is freed; the partial answer is saved as `incomplete`.
 - **Failure handling**: every error code in spec section 4, "error then done" treated as
@@ -37,12 +39,13 @@ browser --(X-API-Key)--> conversation service --(same X-API-Key)--> B's gateway 
 | `app/main.py` | Routes, and the streaming relay (`relay_answer`) |
 | `app/auth.py` | API key -> user (reads B's key file, keeps only SHA-256 hashes in memory) |
 | `app/repository.py` | All SQL; the isolation rule lives here |
-| `app/context.py` | Chooses which history to send (token budget) |
+| `app/context.py` | Chooses which history to send (token budget, `recent` or `hybrid`) |
+| `app/memory.py` | Scores older turns by relevance to the question (BM25) |
 | `app/gateway_client.py` | Calls B's `POST /v1/chat` and reads the stream |
 | `app/static/index.html` | The single-page chat UI |
 | `fake_gateway/main.py` | Stand-in for B with magic words for every failure |
 | `tests/` | Tests: isolation, memory, errors, retries, key file |
-| `eval/run_eval.py` | Experiment: full history vs. last-k turns |
+| `eval/run_eval.py` | Experiment: recent vs. hybrid vs. last-k turns, short and long chats |
 
 ## Startup (啟動)
 
@@ -68,10 +71,36 @@ gateway or the model, so a slow model never makes the load balancer restart us.
 
 ```bash
 EVAL_API_KEY=<key> .venv/bin/python eval/run_eval.py --gateway http://127.0.0.1:9000
+EVAL_API_KEY=<key> .venv/bin/python eval/run_eval.py --long 30 --strategies recent,hybrid
 ```
 
-Prints success rate, recall of an early fact, estimated input tokens and TTFT per strategy,
-and writes the raw rows to `eval/results/`.
+Each case states a fact in turn 1, adds small talk, then asks about the fact. `--long 30`
+adds 30 small-talk turns so the fact no longer fits in the budget. Prints success rate,
+how often the fact was sent, recall, estimated input tokens and latency per strategy, and
+writes the raw rows to `eval/results/`. Use `FAKE_DELAY_S=0` on the fake gateway for fast runs.
+
+### Results (2026-12-16, real model)
+
+Teacher's W12 gateway + Qwen3.5-2B Q4_K_M on llama.cpp, on a MacBook (not AWS), 10 keyword
+cases + 2 paraphrase cases, each run twice. "Recall" = the answer contains the fact.
+
+| Chat length | Strategy | Keyword questions: recall | Paraphrased questions: recall | Est. input tokens (p50) |
+|---|---|---|---|---|
+| Long (30 small-talk turns) | `recent` | 0% | 0% | ~1,450 |
+| Long (30 small-talk turns) | `hybrid` | **100%** | 0% | ~1,480 |
+| Short (2-8 turns, all fit) | `recent` | 100% | 100% | ~390 |
+| Short (2-8 turns, all fit) | `hybrid` | 100% | 100% | ~390 |
+| Short (2-8 turns, all fit) | `last4` | 30% | 50% | ~280 |
+
+- In long chats, keyword retrieval brings the early fact back for every keyword question,
+  at about the same token cost (it replaces an unrelated recent turn, it does not add).
+- When the whole chat fits, `hybrid` sends exactly what `recent` sends: no regression.
+- **Limit**: paraphrased questions ("Which snack should I avoid?" vs "I am allergic to
+  peanuts") share no words with the fact, so keyword retrieval misses them. The next step
+  is dense retrieval (embeddings); only `app/memory.py` would change. We did not add it
+  now because it needs an embedding model somewhere (a bigger container, more memory, or a
+  new AWS service), which would change the deployment right before the demo.
+- Latency numbers from a laptop are not meaningful and are not reported here.
 
 ## Environment variables (環境變數)
 
@@ -82,4 +111,6 @@ and writes the raw rows to `eval/results/`.
 | `API_KEYS_JSON` / `API_KEYS_FILE` | `config/api_keys.json` | Person B's key file: `{"<key>": {"user": ..., "revoked": ...}}` (git-ignored) |
 | `MESSAGES_TOKEN_BUDGET` | `1536` | spec section 3 |
 | `MAX_OUTPUT_TOKENS` | `256` | spec section 2 |
-| `HISTORY_MAX_TURNS` | empty (no cap) | memory strategy |
+| `HISTORY_MAX_TURNS` | empty (no cap) | cap on earlier pairs sent (experiment) |
+| `MEMORY_STRATEGY` | `hybrid` | `hybrid` (recent + relevant) or `recent` (newest only) |
+| `MEMORY_KEEP_RECENT` | `2` | in `hybrid`, newest pairs always kept first |

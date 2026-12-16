@@ -37,6 +37,17 @@ MAX_OUTPUT_TOKENS = int(os.getenv("MAX_OUTPUT_TOKENS", "256"))
 _max_turns = os.getenv("HISTORY_MAX_TURNS", "").strip()
 HISTORY_MAX_TURNS = int(_max_turns) if _max_turns else None
 
+# How we choose history when the whole chat does not fit (see context.py):
+#   "hybrid" (default) newest few pairs + older pairs relevant to the question
+#   "recent"           newest pairs only (the original behaviour)
+# Switching back needs no code change: set MEMORY_STRATEGY=recent.
+MEMORY_STRATEGY = os.getenv("MEMORY_STRATEGY", "hybrid").strip()
+if MEMORY_STRATEGY not in ("hybrid", "recent"):
+    raise ValueError("MEMORY_STRATEGY must be 'hybrid' or 'recent'")
+
+# In "hybrid": how many of the newest pairs are always kept first.
+MEMORY_KEEP_RECENT = int(os.getenv("MEMORY_KEEP_RECENT", "2"))
+
 # How long we wait for B.
 #   connect: to open the connection
 #   read:    the longest silence allowed between two pieces of the answer
