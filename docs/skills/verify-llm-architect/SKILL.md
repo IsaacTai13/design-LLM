@@ -14,40 +14,61 @@ This folder is also reachable as `docs/skills/verify-design-llm` (a link).
 - Upstream in tests: the mock llama-server in `tests/mock_llama/` (a real HTTP server on a
   free localhost port, controlled by `MockControl`: `mode` `hold`/`auto`, `release(n)`,
   `wait_until(...)`, counters `in_flight`, `completed`, `upstream_disconnects`).
-- Not available yet: API key checks (401), max_tokens/input limits (400), per-key quota
-  (429), queue limit (503). Today the gateway is the teacher's W12 code, unchanged; it
-  ignores `X-API-Key`. The header is already sent everywhere so later features need no
-  new commands.
+- API key check: `POST /v1/chat` needs an `X-API-Key` header whose key is in the file named
+  by `API_KEYS_FILE` and not revoked; otherwise 401 `{"error":"invalid_api_key"}`.
+  `max_tokens` outside 1–256 or input over 1,536 tokens gives 400 `{"error":"context_overflow"}`.
+- Not available yet: per-key quota (429), queue limit (503).
 
 ## Launch
 
 From the repository root, with the packages in `requirements-dev.txt` installed:
 
-1. `python3 docs/skills/verify-design-llm/scripts/smoke.py <run>` — starts the mock and the
-   gateway on free ports, sends one JSON and one SSE chat with `X-API-Key`, writes
+1. `python3 docs/skills/verify-llm-architect/scripts/smoke.py <run>` — copies `api_keys.example.json`
+   to `<run>/api_keys.json`, points `API_KEYS_FILE` at it, starts the mock and the gateway on free
+   ports, sends a JSON and an SSE chat with a valid `X-API-Key` (200), one without a valid key
+   (401 `invalid_api_key`), `max_tokens` 1000/0/257 (400 `context_overflow`), 1/256 (200) and a
+   body `user_id` of `bob` (logged as the key's user), writes
    `<run>/smoke.txt`, stops both. Type a literal folder for `<run>`, e.g. `.verify-runs/run-1`.
-2. For manual driving: `python3 docs/skills/verify-design-llm/scripts/serve_with_mock.py <run> --seconds 120`
-   (gateway on `http://127.0.0.1:8000`, mock replies at once; URLs in `<run>/urls.txt`).
+2. For manual driving: `python3 docs/skills/verify-llm-architect/scripts/serve_with_mock.py <run> --seconds 120`
+   (gateway on `http://127.0.0.1:8000`, mock replies at once; URLs in `<run>/urls.txt`). It uses
+   `<run>/api_keys.json` as `API_KEYS_FILE`, copying `api_keys.example.json` there first if missing.
+
+Key file: the gateway accepts only the keys in the JSON file named by `API_KEYS_FILE`
+(`{"<key>": {"user": str, "revoked": bool, "tokens_per_minute": int (optional)}}`). For your own
+runs, copy `api_keys.example.json` to `api_keys.json` (git-ignored) at the repository root,
+replace every placeholder key with your own long random value, and start the gateway with
+`API_KEYS_FILE` set to that file's path. Never commit `api_keys.json`. Without `API_KEYS_FILE`
+every request gets 401. `TOKEN_COUNTER=llama` counts input with the upstream `/tokenize`
+instead of the built-in estimate.
 
 ## Doctor
 
 - `python -m pytest tests/test_skeleton.py -q` — the teacher files are the right, unmodified
   copies (SHA-256 manifest `tests/fixtures/w12_manifest.json`) and the layout is complete.
-- `cat <run>/urls.txt` — the running instance is the one you started.
+- After `smoke.py`: `cat <run>/smoke.txt` — the first line names the `services/gateway/main.py`
+  of this checkout (path and sha256) that was tested.
+- Only while `serve_with_mock.py` runs (it writes the file at start): `cat <run>/urls.txt` — the
+  gateway and mock URLs of the instance you started. `smoke.py` does not write `urls.txt`.
 
 ## Drive
 
 - Whole test suite (mock only, no model): `python -m pytest tests -q`
 - Gateway regression through the mock: `python -m pytest tests/test_regression.py -v`
 - Mock behaviour (hold/release/disconnect): `python -m pytest tests/test_mock_llama.py -v`
-- With `serve_with_mock.py` running, in another terminal (put your own key value in place of `<your key>`):
-  `curl -s -H "X-API-Key: <your key>" -H "Content-Type: application/json" -d '{"messages":[{"role":"user","content":"hello"}],"max_tokens":16}' http://127.0.0.1:8000/v1/chat`
-  and with `"stream":true` for SSE (`curl -N ...`).
+- With `serve_with_mock.py` running, in another terminal (put a non-revoked key from
+  `<run>/api_keys.json` in place of `<your key>`):
+  - 200: `curl -s -H "X-API-Key: <your key>" -H "Content-Type: application/json" -d '{"messages":[{"role":"user","content":"hello"}],"max_tokens":16}' http://127.0.0.1:8000/v1/chat`
+    (add `"stream":true` and `curl -N` for SSE).
+  - 401 `{"error":"invalid_api_key"}`: `curl -s -i -H "X-API-Key: wrong" -H "Content-Type: application/json" -d '{"messages":[{"role":"user","content":"hello"}],"max_tokens":16}' http://127.0.0.1:8000/v1/chat`
+  - 400 `{"error":"context_overflow"}`: `curl -s -i -H "X-API-Key: <your key>" -H "Content-Type: application/json" -d '{"messages":[{"role":"user","content":"hello"}],"max_tokens":1000}' http://127.0.0.1:8000/v1/chat`
+- Key check and limits tests: `python -m pytest tests/test_auth.py tests/test_input_limits.py tests/test_token_counter.py -v`
+  (step by step in `docs/skills/verify-llm-architect/features/api-keys-and-limits.md`)
 
 ## Evidence
 
-Keep `<run>/smoke.txt` (requests and responses), `<run>/urls.txt`, and pytest's printed
-summary. Everything goes inside `<run>`.
+Text only (an HTTP API, nothing to screenshot): keep `<run>/smoke.txt` (requests and
+responses), `<run>/urls.txt` when you used `serve_with_mock.py`, and pytest's printed summary.
+Everything goes inside `<run>`.
 
 ## Cleanup
 
@@ -56,5 +77,5 @@ Keep `<run>`.
 
 ## Helpers
 
-- `docs/skills/verify-design-llm/scripts/smoke.py <run>` — one-shot JSON + SSE check, exit 0 on pass.
-- `docs/skills/verify-design-llm/scripts/serve_with_mock.py <run> [--port 8000] [--seconds 120]` — serve mock + gateway for curl.
+- `docs/skills/verify-llm-architect/scripts/smoke.py <run>` — one-shot JSON + SSE + 401 + 400 (max_tokens 0/257/1000) + 200 (max_tokens 1/256) + body user_id ignored check, exit 0 on pass.
+- `docs/skills/verify-llm-architect/scripts/serve_with_mock.py <run> [--port 8000] [--seconds 120]` — serve mock + gateway for curl.

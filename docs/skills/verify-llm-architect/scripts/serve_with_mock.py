@@ -2,9 +2,10 @@
 """Start the mock llama-server and the gateway together, for manual driving.
 
 Usage:
-  python3 docs/skills/verify-design-llm/scripts/serve_with_mock.py <run> [--port 8000] [--seconds 120]
+  python3 docs/skills/verify-llm-architect/scripts/serve_with_mock.py <run> [--port 8000] [--seconds 120]
 
-Writes <run>/urls.txt (gateway and mock URLs) and <run>/gateway.log, serves
+Uses <run>/api_keys.json as API_KEYS_FILE (copied from api_keys.example.json
+if it does not exist yet). Writes <run>/urls.txt (gateway and mock URLs) and <run>/gateway.log, serves
 until --seconds pass (or Ctrl-C), then stops both. The mock replies at once
 (mode 'auto', 4 tokens). Needs the packages in requirements-dev.txt.
 """
@@ -38,7 +39,11 @@ def main():
 
     mock = start_mock_llama()
     mock.control.mode = "auto"
-    os.environ.update({"INFERENCE_URL": mock.base_url, "EMIT_METRICS": "false", "EXPOSE_DEBUG": "true"})
+    keys_file = run / "api_keys.json"
+    if not keys_file.exists():
+        keys_file.write_text((root / "api_keys.example.json").read_text(encoding="utf-8"), encoding="utf-8")
+    os.environ.update({"INFERENCE_URL": mock.base_url, "EMIT_METRICS": "false", "EXPOSE_DEBUG": "true",
+                       "API_KEYS_FILE": str(keys_file)})
 
     import uvicorn
     from tests.gateway_server import load_gateway_module

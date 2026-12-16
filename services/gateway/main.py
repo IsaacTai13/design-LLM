@@ -1,27 +1,31 @@
 """Gateway service: the front door of the "Design Claude" system.
 
-Request path for POST /v1/chat:
-  1. RateLimiter.check     (hook - allows everything until YOU design it)
+Request path for POST /v1/chat (fixed order, see docs/ARCHITECTURE.md):
+  0. X-API-Key -> KeyStore.identify, max_tokens in 1..256, input tokens <= limit
+  1. RateLimiter.check     (hook - receives the ApiKeyIdentity and input tokens)
   2. SafetyFilter.input    (Strategy - Noop or naive keyword filter)
   3. Stream from llama-server over the internal ALB (always streamed upstream,
      so time-to-first-token is measured even for non-streaming clients)
   4. SafetyFilter.output   (checked as text accumulates)
   5. Emit metrics (CloudWatch Embedded Metric Format on stdout)
 
-There is no admission control and no per-request output budget in this core.
-Any client can ask for any max_tokens, and every request is accepted.
+Rejections use error_response(ErrorCode): 401 invalid_api_key, 400 context_overflow.
 
 The API is stateless: the client sends the full conversation each time, the
 same way the real Claude Messages API works. A conversation store is a
 student extension, not part of the core.
 """
 import asyncio
+import enum
+import hashlib
 import json
+import math
 import os
 import re
 import time
 from contextlib import asynccontextmanager
-from typing import List, Optional, Tuple
+from dataclasses import dataclass
+from typing import Awaitable, Callable, Dict, List, Optional
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
@@ -31,7 +35,28 @@ from pydantic import BaseModel, Field
 # ----------------------------------------------------------------------------
 # Configuration (all set by CDK from SPEC values)
 # ----------------------------------------------------------------------------
-INFERENCE_URL = os.environ.get("INFERENCE_URL", "http://localhost:8080")
+@dataclass(frozen=True)
+class Settings:
+    inference_url: str = "http://localhost:8080"
+    api_keys_file: str = ""
+    token_counter: str = "estimate"  # estimate | llama
+    max_tokens_limit: int = 256
+    max_input_tokens: int = 1536
+
+
+def load_settings() -> Settings:
+    """The only place the gateway's own (non-teacher) env vars are read."""
+    counter = os.environ.get("TOKEN_COUNTER", "estimate").strip().lower() or "estimate"
+    if counter not in ("estimate", "llama"):
+        raise ValueError("Unknown TOKEN_COUNTER: {}".format(counter))
+    return Settings(
+        inference_url=os.environ.get("INFERENCE_URL", Settings.inference_url),
+        api_keys_file=os.environ.get("API_KEYS_FILE", ""),
+        token_counter=counter,
+    )
+
+
+INFERENCE_URL = load_settings().inference_url
 INFERENCE_READ_TIMEOUT_S = float(os.environ.get("INFERENCE_READ_TIMEOUT_S", "60"))
 SAFETY_MODE = os.environ.get("SAFETY_MODE", "off")  # off | input | input_output
 ENABLE_THINKING = os.environ.get("ENABLE_THINKING", "false").lower() == "true"
@@ -95,16 +120,87 @@ def emit_metrics(**values):
 
 
 # ----------------------------------------------------------------------------
+# Rejections: the only mapping from a rejection to HTTP
+# ----------------------------------------------------------------------------
+class ErrorCode(str, enum.Enum):
+    INVALID_API_KEY = "invalid_api_key"
+    CONTEXT_OVERFLOW = "context_overflow"
+    RATE_LIMITED = "rate_limited"
+    OVERLOADED = "overloaded"
+
+
+ERROR_STATUS = {
+    ErrorCode.INVALID_API_KEY: 401,
+    ErrorCode.CONTEXT_OVERFLOW: 400,
+    ErrorCode.RATE_LIMITED: 429,
+    ErrorCode.OVERLOADED: 503,
+}
+
+
+def error_response(code: ErrorCode) -> JSONResponse:
+    return JSONResponse({"error": code.value}, status_code=ERROR_STATUS[code])
+
+
+# ----------------------------------------------------------------------------
+# KeyStore: X-API-Key -> ApiKeyIdentity (raw keys never leave this class)
+# ----------------------------------------------------------------------------
+@dataclass(frozen=True)
+class ApiKeyIdentity:
+    user: str
+    key_id: str  # first 12 hex chars of sha256(raw key)
+    tokens_per_minute: Optional[int] = None
+
+
+class KeyStore:
+    def __init__(self, table: Dict[str, ApiKeyIdentity]):
+        self._table = table  # raw key -> identity, revoked keys left out
+
+    @classmethod
+    def from_file(cls, path: str) -> "KeyStore":
+        """Load an ApiKeyFile. A malformed file is a startup error."""
+        if not path:
+            log(event="api_keys_missing", detail="API_KEYS_FILE not set; every key is rejected")
+            return cls({})
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict):
+            raise ValueError("API key file must be a JSON object")
+        table = {}
+        for raw, entry in data.items():
+            tpm = entry.get("tokens_per_minute") if isinstance(entry, dict) else None
+            if (
+                not isinstance(entry, dict)
+                or not isinstance(entry.get("user"), str)
+                or not isinstance(entry.get("revoked"), bool)
+                or (tpm is not None and (type(tpm) is not int or tpm <= 0))
+            ):
+                raise ValueError("bad API key entry for user {!r}".format(
+                    entry.get("user") if isinstance(entry, dict) else None))
+            if not entry["revoked"]:
+                key_id = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+                table[raw] = ApiKeyIdentity(entry["user"], key_id, tpm)
+        return cls(table)
+
+    def identify(self, raw_key: Optional[str]) -> Optional[ApiKeyIdentity]:
+        if not raw_key:
+            return None
+        return self._table.get(raw_key)
+
+    def __len__(self):
+        return len(self._table)
+
+
+# ----------------------------------------------------------------------------
 # Hook: rate limiting (STUDENT EXTENSION)
 # ----------------------------------------------------------------------------
 class RateLimiter:
-    async def check(self, req: "ChatRequest") -> Optional[JSONResponse]:
-        """Return None to allow the request, or a response to send instead."""
+    async def check(self, req: "ChatRequest", identity: ApiKeyIdentity, input_tokens: int):
+        """Return None to allow the request (no quota system yet)."""
         raise NotImplementedError
 
 
 class NoopRateLimiter(RateLimiter):
-    async def check(self, req):
+    async def check(self, req, identity, input_tokens):
         return None
 
 
@@ -174,7 +270,6 @@ def make_safety_filter(mode: str) -> SafetyFilter:
     raise ValueError("Unknown SAFETY_MODE: {}".format(mode))
 
 
-rate_limiter: RateLimiter = NoopRateLimiter()
 safety: SafetyFilter = make_safety_filter(SAFETY_MODE)
 client: Optional[httpx.AsyncClient] = None
 
@@ -247,9 +342,79 @@ class Message(BaseModel):
 
 class ChatRequest(BaseModel):
     messages: List[Message]
-    max_tokens: int = Field(default=256, ge=1)
+    max_tokens: int = 256  # range checked in chat(), so it gives 400 not 422
     stream: bool = False
     user_id: str = "anonymous"
+
+
+# ----------------------------------------------------------------------------
+# Token counters: async (messages) -> int, chosen by TOKEN_COUNTER
+# ----------------------------------------------------------------------------
+CJK_RANGES = (
+    (0x1100, 0x11FF), (0x2E80, 0x303F), (0x3040, 0x30FF), (0x3100, 0x31FF),
+    (0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xAC00, 0xD7AF), (0xF900, 0xFAFF),
+    (0xFF00, 0xFFEF), (0x20000, 0x2FFFF),
+)
+PER_MESSAGE_TOKENS = 4  # chat template overhead per message
+
+
+def is_cjk(ch: str) -> bool:
+    cp = ord(ch)
+    return any(lo <= cp <= hi for lo, hi in CJK_RANGES)
+
+
+def estimate_tokens(messages: List[Message]) -> int:
+    """CJK characters 1 token each, other characters ceil(n/3), +4 per message."""
+    total = 0
+    for m in messages:
+        cjk = sum(1 for ch in m.content if is_cjk(ch))
+        total += cjk + math.ceil((len(m.content) - cjk) / 3) + PER_MESSAGE_TOKENS
+    return total
+
+
+async def estimate_count(messages: List[Message]) -> int:
+    return estimate_tokens(messages)
+
+
+def make_llama_counter(inference_url: str) -> Callable[[List[Message]], Awaitable[int]]:
+    async def llama_count_tokens(messages: List[Message]) -> int:
+        """Ask llama-server's /tokenize; template overhead stays +4 per message."""
+        text = "\n".join(m.content for m in messages)
+        try:
+            resp = await client.post(inference_url + "/tokenize", json={"content": text}, timeout=5.0)
+        except httpx.HTTPError as exc:
+            raise UpstreamError(503, "tokenize failed: {}".format(type(exc).__name__))
+        if resp.status_code != 200:
+            raise UpstreamError(resp.status_code, "tokenize failed")
+        return len(resp.json().get("tokens", [])) + PER_MESSAGE_TOKENS * len(messages)
+
+    return llama_count_tokens
+
+
+@dataclass
+class GatewayState:
+    settings: Settings
+    keys: KeyStore
+    count_tokens: Callable[[List[Message]], Awaitable[int]]
+    limiter: RateLimiter
+    clock: Callable[[], float]
+
+
+def build_state(settings: Settings, *, clock=time.monotonic, count_tokens=None, limiter=None) -> GatewayState:
+    if count_tokens is None:
+        count_tokens = (
+            make_llama_counter(settings.inference_url) if settings.token_counter == "llama" else estimate_count
+        )
+    return GatewayState(
+        settings=settings,
+        keys=KeyStore.from_file(settings.api_keys_file),
+        count_tokens=count_tokens,
+        limiter=limiter if limiter is not None else NoopRateLimiter(),
+        clock=clock,
+    )
+
+
+app.state.gw = build_state(load_settings())
 
 
 class UpstreamError(Exception):
@@ -378,17 +543,31 @@ async def health():
 
 
 @app.post("/v1/chat")
-async def chat(req: ChatRequest):
+async def chat(req: ChatRequest, request: Request):
+    gw: GatewayState = request.app.state.gw
+    # 0a. Who is calling: only the X-API-Key header counts (never body or URL)
+    identity = gw.keys.identify(request.headers.get("x-api-key"))
+    if identity is None:
+        return error_response(ErrorCode.INVALID_API_KEY)
+    request.state.api_user = identity
+    # 0b. Output budget, then input size
+    if not 1 <= req.max_tokens <= gw.settings.max_tokens_limit:
+        return error_response(ErrorCode.CONTEXT_OVERFLOW)
+    try:
+        input_tokens = await gw.count_tokens(req.messages)
+    except UpstreamError as exc:
+        return JSONResponse({"error": "upstream", "detail": exc.message}, status_code=exc.status)
+    if input_tokens > gw.settings.max_input_tokens:
+        return error_response(ErrorCode.CONTEXT_OVERFLOW)
+
     # 1. Rate limit (hook)
-    rejection = await rate_limiter.check(req)
-    if rejection is not None:
-        return rejection
+    await gw.limiter.check(req, identity, input_tokens)
 
     # 2. Input safety
     reason = safety.check_input([m.model_dump() for m in req.messages])
     if reason:
         emit_metrics(SafetyBlocks=1)
-        log(event="safety_block", stage="input", user_id=req.user_id, reason=reason)
+        log(event="safety_block", stage="input", user_id=identity.user, reason=reason)
         return JSONResponse({"error": "blocked", "reason": reason}, status_code=400)
 
     stats = {
@@ -396,7 +575,7 @@ async def chat(req: ChatRequest):
         "ttft_ms": None,
         "output_tokens": 0,
         "thinking_tokens": 0,
-        "user_id": req.user_id,
+        "user_id": identity.user,
         "stream": req.stream,
     }
 
@@ -423,7 +602,7 @@ async def chat(req: ChatRequest):
 
     if blocked:
         emit_metrics(SafetyBlocks=1)
-        log(event="safety_block", stage="output", user_id=req.user_id, reason=blocked)
+        log(event="safety_block", stage="output", user_id=identity.user, reason=blocked)
         finish_metrics(stats, 200)
         return {"text": "I can't share that.", "blocked": True, **public_stats(stats)}
 
@@ -455,7 +634,7 @@ async def stream_events(req: ChatRequest, stats: dict):
                 # The tokens before this point were ALREADY sent to the client.
                 # Streaming and output filtering pull in opposite directions.
                 emit_metrics(SafetyBlocks=1)
-                log(event="safety_block", stage="output_stream", user_id=req.user_id, reason=value)
+                log(event="safety_block", stage="output_stream", user_id=stats["user_id"], reason=value)
                 yield sse({"type": "error", "error": "blocked", "reason": value})
                 return
     except UpstreamError as exc:
@@ -487,10 +666,15 @@ async def debug_metrics():
 
 
 @app.get("/debug/config")
-async def debug_config():
+async def debug_config(request: Request):
     if not EXPOSE_DEBUG:
         raise HTTPException(status_code=404)
+    settings = request.app.state.gw.settings
     return {
+        "token_counter": settings.token_counter,
+        "max_tokens_limit": settings.max_tokens_limit,
+        "max_input_tokens": settings.max_input_tokens,
+        "api_keys_loaded": len(request.app.state.gw.keys),
         "inference_read_timeout_s": INFERENCE_READ_TIMEOUT_S,
         "safety_mode": SAFETY_MODE,
         "enable_thinking": ENABLE_THINKING,
