@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Design Claude</title>
+<style>
+  /* ---------- Layout: sidebar on the left, chat on the right ---------- */
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 -apple-system, "Segoe UI", sans-serif; color: #1f2328; background: #f6f7f9; }
+  button { font: inherit; cursor: pointer; border: 1px solid #c9ced6; background: #fff; border-radius: 6px; padding: 6px 12px; }
+  button.primary { background: #2f5bd3; color: #fff; border-color: #2f5bd3; }
+  button:disabled { opacity: .45; cursor: default; }
+  input, textarea { font: inherit; border: 1px solid #c9ced6; border-radius: 6px; padding: 8px; width: 100%; }
+
+  #login { max-width: 420px; margin: 12vh auto; background: #fff; padding: 28px; border-radius: 10px; border: 1px solid #e1e4e8; }
+  #login h1 { margin: 0 0 6px; font-size: 22px; }
+  #login p { color: #59636e; margin: 0 0 16px; }
+  #login .row { display: flex; gap: 8px; }
+  .error-text { color: #b42318; min-height: 1.5em; margin-top: 8px; }
+
+  #app { display: flex; height: 100vh; }
+  aside { width: 260px; background: #fff; border-right: 1px solid #e1e4e8; display: flex; flex-direction: column; }
+  aside .who { padding: 14px; border-bottom: 1px solid #e1e4e8; display: flex; justify-content: space-between; align-items: center; }
+  aside .who b { font-size: 14px; }
+  aside .new { margin: 12px 14px; }
+  #conversation-list { list-style: none; margin: 0; padding: 0 8px; overflow-y: auto; flex: 1; }
+  #conversation-list li { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; border-radius: 6px; cursor: pointer; }
+  #conversation-list li:hover { background: #f0f2f5; }
+  #conversation-list li.active { background: #e3eafc; }
+  #conversation-list li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #conversation-list li button { border: none; background: none; color: #8c959f; padding: 0 4px; }
+
+  main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #messages { flex: 1; overflow-y: auto; padding: 20px 28px; }
+  .empty { color: #8c959f; text-align: center; margin-top: 20vh; }
+  .bubble { max-width: 760px; margin: 0 0 14px; padding: 10px 14px; border-radius: 10px; white-space: pre-wrap; word-wrap: break-word; }
+  .bubble.user { background: #2f5bd3; color: #fff; margin-left: auto; }
+  .bubble.assistant { background: #fff; border: 1px solid #e1e4e8; }
+  .bubble .meta { font-size: 12px; margin-top: 6px; color: #8c959f; white-space: normal; }
+  .bubble.bad { border-color: #f1b5ae; background: #fff6f5; }
+  .bubble.bad .meta { color: #b42318; }
+
+  #status { padding: 6px 28px; font-size: 13px; color: #59636e; min-height: 30px; border-top: 1px solid #e1e4e8; background: #fff; }
+  form { display: flex; gap: 8px; padding: 12px 28px 18px; background: #fff; }
+  form textarea { resize: none; height: 56px; }
+</style>
+</head>
+<body>
+
+<!-- ======================= Screen 1: enter your API key ======================= -->
+<div id="login">
+  <h1>Design Claude</h1>
+  <p>Enter your personal API key. It stays in this tab's memory only and is forgotten when you reload.</p>
+  <div class="row">
+    <input id="key-input" type="password" placeholder="dc-..." autocomplete="off">
+    <button class="primary" id="key-button">Use key</button>
+  </div>
+  <div class="error-text" id="login-error"></div>
+</div>
+
+<!-- ======================= Screen 2: the chat ======================= -->
+<div id="app" hidden>
+  <aside>
+    <div class="who"><span>User: <b id="user-label"></b></span><button id="switch-button">Switch user</button></div>
+    <button class="new" id="new-button">+ New chat</button>
+    <ul id="conversation-list"></ul>
+  </aside>
+  <main>
+    <div id="messages"><div class="empty">Pick a conversation or start a new one.</div></div>
+    <div id="status"></div>
+    <form id="send-form">
+      <textarea id="input" placeholder="Ask something... (Enter to send, Shift+Enter for a new line)"></textarea>
+      <button class="primary" id="send-button" type="submit">Send</button>
+      <button id="stop-button" type="button" disabled>Stop</button>
+    </form>
+  </main>
+</div>
+
+<script>
+// ============================================================================
+// State. Everything lives in memory only (spec: keys never go into storage,
+// URLs, or source code). Reloading the page forgets the key on purpose.
+// ============================================================================
+let apiKey = null;
+let currentConversationId = null;
+let activeRequest = null;   // AbortController of the answer being streamed right now
+let timer = null;           // the "x.x s" counter while waiting
+
+const $ = (id) => document.getElementById(id);
+
+// Text shown for each progress stage the server sends.
+const STAGE_TEXT = {
+  loading_history: "Loading conversation history...",
+  waiting_for_model: "Waiting for the model...",
+  retrying_with_shorter_history: "Too long for the model, retrying with a shorter history...",
+  model_progress: "The model is working...",
+  answering: "Answering...",
+};
+
+// Text shown under an answer that did not finish normally.
+const STATUS_TEXT = {
+  incomplete: "Incomplete - not used as history",
+  failed: "Failed",
+  blocked: "Blocked by the safety filter",
+  pending: "Still being answered...",
+};
+
+// ============================================================================
+// Talking to our server
+// ============================================================================
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: { "X-API-Key": apiKey, "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.message || data.error || ("HTTP " + res.status));
+    err.code = data.error;
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+// A wrong or revoked key anywhere sends you back to the key screen.
+function handleError(err) {
+  if (err.status === 401) {
+    signOut();
+    $("login-error").textContent = err.message;
+  } else {
+    $("status").textContent = err.message;
+  }
+}
+
+// ============================================================================
+// Signing in and switching users
+// ============================================================================
+async function useKey() {
+  const key = $("key-input").value.trim();
+  if (!key) return;
+  signOut();          // spec: switching users clears the previous user's screen
+  apiKey = key;
+  try {
+    const me = await api("GET", "/api/me");     // check the key right away
+    $("key-input").value = "";
+    $("user-label").textContent = me.user_id;
+    $("login").hidden = true;
+    $("app").hidden = false;
+    await refreshConversations();
+  } catch (err) {
+    apiKey = null;
+    $("login-error").textContent = err.message;
+  }
+}
+
+function signOut() {
+  if (activeRequest) activeRequest.abort();
+  stopTimer();
+  apiKey = null;
+  currentConversationId = null;
+  $("conversation-list").innerHTML = "";
+  $("messages").innerHTML = '<div class="empty">Pick a conversation or start a new one.</div>';
+  $("status").textContent = "";
+  $("input").value = "";
+  $("login-error").textContent = "";
+  $("app").hidden = true;
+  $("login").hidden = false;
+}
+
+// ============================================================================
+// Conversation list (left side)
+// ============================================================================
+async function refreshConversations() {
+  const list = await api("GET", "/api/conversations");
+  const ul = $("conversation-list");
+  ul.innerHTML = "";
+  for (const conv of list) {
+    const li = document.createElement("li");
+    if (conv.id === currentConversationId) li.className = "active";
+    const title = document.createElement("span");
+    title.textContent = conv.title;           // textContent: never run user text as HTML
+    const del = document.createElement("button");
+    del.textContent = "x";
+    del.title = "Delete";
+    del.onclick = (e) => { e.stopPropagation(); deleteConversation(conv.id); };
+    li.append(title, del);
+    li.onclick = () => openConversation(conv.id);
+    ul.append(li);
+  }
+}
+
+async function newConversation() {
+  try {
+    const conv = await api("POST", "/api/conversations", {});
+    currentConversationId = conv.id;
+    await refreshConversations();
+    renderMessages([]);
+    $("input").focus();
+  } catch (err) { handleError(err); }
+}
+
+async function deleteConversation(id) {
+  if (!confirm("Delete this conversation?")) return;
+  try {
+    await api("DELETE", "/api/conversations/" + id);
+    if (id === currentConversationId) {
+      currentConversationId = null;
+      $("messages").innerHTML = '<div class="empty">Pick a conversation or start a new one.</div>';
+    }
+    await refreshConversations();
+  } catch (err) { handleError(err); }
+}
+
+async function openConversation(id) {
+  if (activeRequest) return;     // do not switch while an answer is streaming
+  currentConversationId = id;
+  try {
+    const messages = await api("GET", "/api/conversations/" + id + "/messages");
+    renderMessages(messages);
+    await refreshConversations();
+  } catch (err) { handleError(err); }
+}
+
+// ============================================================================
+// Messages (right side)
+// ============================================================================
+function addBubble(role, text) {
+  const div = document.createElement("div");
+  div.className = "bubble " + role;
+  const body = document.createElement("div");
+  body.textContent = text;
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  div.append(body, meta);
+  const box = $("messages");
+  box.querySelector(".empty")?.remove();
+  box.append(div);
+  box.scrollTop = box.scrollHeight;
+  return { div, body, meta };
+}
+
+function renderMessages(messages) {
+  const box = $("messages");
+  box.innerHTML = "";
+  if (messages.length === 0) {
+    box.innerHTML = '<div class="empty">Say hello to start this conversation.</div>';
+    return;
+  }
+  let lastQuestion = null;
+  for (const m of messages) {
+    const b = addBubble(m.role, m.content);
+    if (m.role === "user") { lastQuestion = m; continue; }
+    if (m.status !== "complete") {
+      b.div.classList.add("bad");
+      b.meta.textContent = STATUS_TEXT[m.status] + (m.error_message ? ": " + m.error_message : "");
+      // A Retry button for answers that failed or stopped. It re-sends the
+      // SAME client_msg_id, so the server reuses the rows (no duplicates).
+      if ((m.status === "failed" || m.status === "incomplete") && lastQuestion) {
+        const q = lastQuestion;
+        const retry = document.createElement("button");
+        retry.textContent = "Retry";
+        retry.style.marginLeft = "8px";
+        retry.onclick = () => sendMessage(q.content, q.client_msg_id);
+        b.meta.append(retry);
+      }
+    }
+  }
+}
+
+// ============================================================================
+// Asking a question and reading the streamed answer
+// ============================================================================
+function startTimer(getLabel) {
+  const t0 = performance.now();
+  stopTimer();
+  const tick = () => {
+    $("status").textContent = getLabel() + "  " + ((performance.now() - t0) / 1000).toFixed(1) + " s";
+  };
+  tick();
+  timer = setInterval(tick, 100);
+}
+function stopTimer() { if (timer) clearInterval(timer); timer = null; }
+
+function setBusy(busy) {
+  $("send-button").disabled = busy;
+  $("stop-button").disabled = !busy;
+}
+
+async function sendMessage(text, clientMsgId) {
+  if (activeRequest) return;
+  try {
+    if (!currentConversationId) {               // first message: make a conversation
+      const conv = await api("POST", "/api/conversations", {});
+      currentConversationId = conv.id;
+    }
+  } catch (err) { handleError(err); return; }
+
+  const conversationId = currentConversationId;
+  clientMsgId = clientMsgId || crypto.randomUUID();   // new question -> new id
+
+  // 1. Show the question and an empty answer RIGHT AWAY (spec: react within 100 ms).
+  addBubble("user", text);
+  const answer = addBubble("assistant", "");
+  let label = "Sending...";
+  const t0 = performance.now();
+  let firstWordAt = null;
+  startTimer(() => label);
+  setBusy(true);
+
+  const controller = new AbortController();
+  activeRequest = controller;
+  let finished = null;     // the "done" event, if we get one
+  let failure = null;      // the "error" event, if we get one
+  let stopped = false;
+
+  // 2. Handle each event the server streams back.
+  function handleEvent(ev) {
+    if (ev.type === "status") {
+      label = STAGE_TEXT[ev.stage] || "Working...";
+      if (ev.stage === "waiting_for_model" && ev.history_turns !== undefined) {
+        label += " (sending " + ev.history_turns + " of " + ev.history_turns_available + " earlier turns)";
+      }
+    } else if (ev.type === "delta") {
+      if (firstWordAt === null) firstWordAt = performance.now() - t0;
+      label = STAGE_TEXT.answering;
+      answer.body.textContent += ev.text;
+      $("messages").scrollTop = $("messages").scrollHeight;
+    } else if (ev.type === "done") {
+      finished = ev;
+    } else if (ev.type === "error") {
+      failure = ev;
+    }
+  }
+
+  try {
+    const res = await fetch("/api/conversations/" + conversationId + "/messages", {
+      method: "POST",
+      headers: { "X-API-Key": apiKey, "Content-Type": "application/json" },
+      body: JSON.stringify({ content: text, client_msg_id: clientMsgId }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      // Refused before streaming (wrong key, not yours, too long ...).
+      const data = await res.json().catch(() => ({}));
+      failure = { error: data.error, message: data.message || ("HTTP " + res.status), status: res.status };
+    } else {
+      // Read the stream. Events are separated by a blank line ("\n\n").
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let cut;
+        while ((cut = buffer.indexOf("\n\n")) >= 0) {
+          const chunk = buffer.slice(0, cut);
+          buffer = buffer.slice(cut + 2);
+          for (const line of chunk.split("\n")) {
+            if (line.startsWith("data:")) handleEvent(JSON.parse(line.slice(5)));
+          }
+        }
+      }
+    }
+  } catch (err) {
+    if (err.name === "AbortError") stopped = true;      // user pressed Stop
+    else failure = { error: "network", message: "Lost the connection to the server." };
+  }
+
+  // 3. Show how it ended.
+  stopTimer();
+  setBusy(false);
+  activeRequest = null;
+  const total = ((performance.now() - t0) / 1000).toFixed(1);
+  const first = firstWordAt === null ? "-" : (firstWordAt / 1000).toFixed(1);
+
+  if (finished) {
+    $("status").textContent = "Answered in " + total + " s (first words after " + first + " s, "
+      + finished.history_turns + " earlier turns sent).";
+  } else if (stopped) {
+    $("status").textContent = "Stopped by you after " + total + " s. The partial answer is kept but marked incomplete.";
+  } else if (failure) {
+    if (failure.status === 401 || failure.error === "invalid_api_key") {
+      handleError({ status: 401, message: failure.message });
+      return;
+    }
+    $("status").textContent = failure.message;
+  }
+
+  // 4. Reload from the server, so the screen shows exactly what was saved
+  //    (statuses, Retry buttons, new title). After Stop, wait a moment
+  //    so the server has time to save the partial answer.
+  if (stopped) await new Promise((r) => setTimeout(r, 400));
+  if (apiKey && currentConversationId === conversationId) {
+    await openConversation(conversationId);
+  }
+}
+
+// ============================================================================
+// Buttons and keys
+// ============================================================================
+$("key-button").onclick = useKey;
+$("key-input").addEventListener("keydown", (e) => { if (e.key === "Enter") useKey(); });
+$("switch-button").onclick = signOut;
+$("new-button").onclick = newConversation;
+$("stop-button").onclick = () => { if (activeRequest) activeRequest.abort(); };
+$("send-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const text = $("input").value.trim();
+  if (!text || activeRequest) return;
+  $("input").value = "";
+  sendMessage(text);
+});
+$("input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("send-form").requestSubmit(); }
+});
+</script>
+</body>
+</html>

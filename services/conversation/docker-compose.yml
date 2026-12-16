@@ -1,0 +1,25 @@
+# Local PostgreSQL for the conversation service.
+#
+#   docker compose up -d db      # start it in the background
+#   docker compose down          # stop it (data is kept in the volume)
+#   docker compose down -v       # stop it AND delete all saved conversations
+#
+# Port 5433 on your laptop (not 5432) so it does not clash with any other
+# PostgreSQL you may already run.
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: conv
+      POSTGRES_PASSWORD: conv          # local only; on AWS the password comes from Secrets Manager
+      POSTGRES_DB: conversations       # the database the app uses
+    ports:
+      - "5433:5432"
+    volumes:
+      # Keeps data when the container restarts (spec A2: survive a restart).
+      - conversation-data:/var/lib/postgresql/data
+      # Runs once on first start: creates a second, empty database for the tests.
+      - ./docker/initdb:/docker-entrypoint-initdb.d:ro
+
+volumes:
+  conversation-data:
