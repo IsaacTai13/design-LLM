@@ -10,7 +10,7 @@ B's gateway has no memory. So every time the user asks something, we:
   1. check the API key            -> which user is this?           (auth.py)
   2. check the conversation is theirs                               (repository.py)
   3. save the question + an empty "pending" answer                  (repository.py)
-  4. load earlier finished Q&A pairs, keep the newest that fit      (context.py)
+  4. load earlier finished Q&A pairs, choose what fits (recent + relevant) (context.py)
   5. send them to B, pass the answer to the browser word by word    (gateway_client.py)
   6. save the final answer with how it ended                        (repository.py)
 
@@ -61,6 +61,7 @@ async def lifespan(app: FastAPI):
         users=len(app.state.key_table),
         token_budget=config.MESSAGES_TOKEN_BUDGET,
         history_max_turns=config.HISTORY_MAX_TURNS,
+        memory_strategy=config.MEMORY_STRATEGY,
         recovered_pending_answers=recovered,
     )
     yield
@@ -209,6 +210,14 @@ async def replay_answer(turn: repository.Turn):
     yield sse({"type": "done", "message_id": str(turn.assistant_message_id), "replayed": True})
 
 
+def choose_history(turns, question, max_turns):
+    """Pick the earlier pairs to send, with the configured memory strategy."""
+    return context.build_context(
+        turns, question, config.MESSAGES_TOKEN_BUDGET, max_turns,
+        strategy=config.MEMORY_STRATEGY, keep_recent=config.MEMORY_KEEP_RECENT,
+    )
+
+
 async def relay_answer(pool, gateway: GatewayClient, user: CurrentUser, turn: repository.Turn, started: float):
     """Stream the answer to the browser and save how it ended.
 
@@ -235,14 +244,13 @@ async def relay_answer(pool, gateway: GatewayClient, user: CurrentUser, turn: re
         # --- Step 4: choose the history to send --------------------------
         yield sse({"type": "status", "stage": "loading_history"})
         turns = await repository.completed_turns(pool, turn.conversation_id, turn.user_seq)
-        plan = context.build_context(
-            turns, turn.question, config.MESSAGES_TOKEN_BUDGET, config.HISTORY_MAX_TURNS
-        )
+        plan = choose_history(turns, turn.question, config.HISTORY_MAX_TURNS)
         yield sse({
             "type": "status",
             "stage": "waiting_for_model",
             "history_turns": plan.turns_used,
             "history_turns_available": plan.turns_available,
+            "recalled_turns": plan.recalled_turns,
         })
 
         # --- Step 5: ask B, relay the answer ------------------------------
@@ -291,9 +299,7 @@ async def relay_answer(pool, gateway: GatewayClient, user: CurrentUser, turn: re
                 break
             # Retry once with half as many earlier pairs.
             retried = True
-            plan = context.build_context(
-                turns, turn.question, config.MESSAGES_TOKEN_BUDGET, max_turns=plan.turns_used // 2
-            )
+            plan = choose_history(turns, turn.question, max_turns=plan.turns_used // 2)
             yield sse({
                 "type": "status",
                 "stage": "retrying_with_shorter_history",
@@ -320,6 +326,7 @@ async def relay_answer(pool, gateway: GatewayClient, user: CurrentUser, turn: re
             error=error_code,
             history_turns_sent=plan.turns_used if plan else None,
             history_turns_available=plan.turns_available if plan else None,
+            recalled_turns=plan.recalled_turns if plan else None,
             est_input_tokens=plan.estimated_tokens if plan else None,
             overflow_retry=retried,
             ttft_ms=first_token_ms,
@@ -334,6 +341,7 @@ async def relay_answer(pool, gateway: GatewayClient, user: CurrentUser, turn: re
             "ttft_ms": first_token_ms,
             "total_ms": ms_since(started),
             "history_turns": plan.turns_used,
+            "recalled_turns": plan.recalled_turns,
             "est_input_tokens": plan.estimated_tokens,
             "gateway": gateway_stats,
         })
