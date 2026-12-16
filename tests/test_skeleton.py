@@ -19,7 +19,7 @@ MODIFIED_FILES = {
     "cdk/cdk.json": "model_bucket replaced by REPLACE_ME so the teacher's S3 bucket name is not reused.",
     "docker-compose.yml": "F8: added Person A's conversation service and its db (paths from the root); gateway and conversation read one read-only key file via API_KEYS_FILE.",
     "README.md": "Appended a link to the operate-and-verify skill (docs/skills/verify-llm-architect).",
-    "services/gateway/main.py": "F2: X-API-Key check, max_tokens and input-token limits; F3: per-key token quota (QuotaLedger, 429 rate_limited); F4: bounded slots and queue (Admission, 503 overloaded); F8: startup fails with a KeyFileError naming the path and api_keys.example.json when API_KEYS_FILE is missing or a directory.",
+    "services/gateway/main.py": "F2: X-API-Key check, max_tokens and input-token limits; F3: per-key token quota (QuotaLedger, 429 rate_limited); F4: bounded slots and queue (Admission, 503 overloaded); F8: startup fails with a KeyFileError naming the path and api_keys.example.json when API_KEYS_FILE is missing or a directory; F9: upstream failures classified once (UPSTREAM_RENDER): 504 timeout before the first token, every other upstream failure 502 upstream, 503 only overloaded.",
 }
 
 EXPECTED_KEYS = sorted([

@@ -97,6 +97,8 @@ def test_ninth_request_rejected_fast(gw):
     gw.ctl.release(8)
     got = [results.get(timeout=30) for _ in threads]
     assert [r.status_code for r in got] == [200] * 8
+    # busy is never reported as an upstream failure (502) or a timeout (504)
+    assert not [r for r in got if r.status_code in (502, 504) or "timeout" in r.text]
     assert _until(lambda: gw.counts() == (0, 0)), gw.counts()
     gw.ctl.mode = "auto"
     assert gw.post().status_code == 200
