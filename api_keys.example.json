@@ -5,5 +5,6 @@
   "replace-me-loadtest-2-key": {"user": "loadtest-2", "revoked": false, "tokens_per_minute": 60000},
   "replace-me-loadtest-3-key": {"user": "loadtest-3", "revoked": false, "tokens_per_minute": 60000},
   "replace-me-loadtest-4-key": {"user": "loadtest-4", "revoked": false, "tokens_per_minute": 60000},
+  "replace-me-ta-key": {"user": "ta", "revoked": false, "tokens_per_minute": 53760},
   "replace-me-revoked-key": {"user": "former-member", "revoked": true}
 }

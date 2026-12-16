@@ -358,3 +358,123 @@ class LlmServingStack(Stack):
                 self.region, self.region
             ),
         )
+
+        # ==================================================================
+        # design-LLM additions (F10). Everything above this line is the teacher's file, byte for byte
+        # (tests/test_cdk_additive.py); only this block and the DESIGN_DEFAULTS at the end are ours.
+        # ==================================================================
+        from aws_cdk import aws_rds as rds, aws_secretsmanager as secretsmanager
+
+        def design(name: str) -> str:
+            return design_value(self, name)
+
+        # N4: one Gateway only. Quota and queue live in its memory, so a second one would split both.
+        if ctx_int("gateway_count") != 1:
+            raise ValueError("gateway_count must be 1: the quota and the queue are kept in one Gateway's memory (N4)")
+
+        # The key table is a secret that lives OUTSIDE this stack (created by hand from api_keys.json, see
+        # docs/RUNBOOK.md), so cdk destroy never deletes it and no key is written into any file here.
+        api_keys_secret = secretsmanager.Secret.from_secret_name_v2(self, "ApiKeysSecret", design("api_keys_secret_name"))
+        ecs_api_keys = ecs.Secret.from_secrets_manager(api_keys_secret)
+
+        gw_container = gw_task.default_container
+        for env_name in ("QUOTA_TOKENS_PER_MIN", "GATEWAY_SLOTS", "MAX_QUEUE", "QUEUE_WAIT_MS",
+                         "OPEN_LOADTEST", "OPEN_LOADTEST_TOKENS_PER_MIN"):
+            gw_container.add_environment(env_name, design(env_name.lower()))
+        gw_container.add_secret("API_KEYS_JSON", ecs_api_keys)
+
+        # Person A's conversation service and its database (minimum size, deleted with the stack).
+        db = rds.DatabaseInstance(
+            self,
+            "ConversationDb",
+            engine=rds.DatabaseInstanceEngine.postgres(version=rds.PostgresEngineVersion.VER_16),
+            instance_type=ec2.InstanceType.of(ec2.InstanceClass.BURSTABLE4_GRAVITON, ec2.InstanceSize.MICRO),
+            vpc=vpc,
+            vpc_subnets=ec2.SubnetSelection(subnet_type=ec2.SubnetType.PRIVATE_WITH_EGRESS),
+            allocated_storage=20,
+            multi_az=False,
+            publicly_accessible=False,
+            deletion_protection=False,
+            delete_automated_backups=True,
+            removal_policy=RemovalPolicy.DESTROY,
+            database_name="conversations",
+            # No punctuation: the password is put into a postgresql:// URL by the start command below.
+            credentials=rds.Credentials.from_generated_secret(
+                "conv", exclude_characters="!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~ "
+            ),
+        )
+
+        conv_task = ecs.FargateTaskDefinition(
+            self, "ConversationTask", cpu=512, memory_limit_mib=1024, runtime_platform=x86
+        )
+        conv_task.add_container(
+            "Conversation",
+            image=ecs.ContainerImage.from_asset(
+                os.path.join(SERVICES_ROOT, "conversation"),
+                platform=ecr_assets.Platform.LINUX_AMD64,
+            ),
+            essential=True,
+            environment={
+                # The conversation service calls the Gateway through the public ALB, like any client.
+                "GATEWAY_URL": "http://{}".format(public_alb.load_balancer_dns_name),
+            },
+            secrets={
+                "API_KEYS_JSON": ecs_api_keys,
+                "DB_HOST": ecs.Secret.from_secrets_manager(db.secret, "host"),
+                "DB_PORT": ecs.Secret.from_secrets_manager(db.secret, "port"),
+                "DB_USER": ecs.Secret.from_secrets_manager(db.secret, "username"),
+                "DB_PASSWORD": ecs.Secret.from_secrets_manager(db.secret, "password"),
+            },
+            command=[
+                "sh", "-c",
+                "export DATABASE_URL=postgresql://$DB_USER:$DB_PASSWORD@$DB_HOST:$DB_PORT/conversations "
+                "&& exec uvicorn app.main:app --host 0.0.0.0 --port 8001",
+            ],
+            port_mappings=[ecs.PortMapping(container_port=8001)],
+            logging=ecs.LogDrivers.aws_logs(stream_prefix="conversation", log_group=log_group("Conversation")),
+        )
+        conv_sg = ec2.SecurityGroup(
+            self, "ConversationSg", vpc=vpc, description="Conversation tasks", allow_all_outbound=True
+        )
+        conv_service = ecs.FargateService(
+            self,
+            "ConversationService",
+            cluster=cluster,
+            task_definition=conv_task,
+            desired_count=1,
+            security_groups=[conv_sg],
+            enable_execute_command=True,
+            health_check_grace_period=Duration.seconds(120),
+        )
+        db.connections.allow_from(conv_sg, ec2.Port.tcp(5432), "Conversation to its database")
+        conv_listener = public_alb.add_listener(
+            "ConversationListener", port=8001, protocol=elbv2.ApplicationProtocol.HTTP, open=True
+        )
+        conv_listener.add_targets(
+            "ConversationTargets",
+            port=8001,
+            protocol=elbv2.ApplicationProtocol.HTTP,
+            targets=[conv_service.load_balancer_target(container_name="Conversation", container_port=8001)],
+            health_check=elbv2.HealthCheck(path="/health", interval=Duration.seconds(15)),
+            deregistration_delay=Duration.seconds(30),
+        )
+        CfnOutput(self, "ConversationUrl", value="http://{}:8001".format(public_alb.load_balancer_dns_name))
+        CfnOutput(self, "ApiKeysSecretName", value=design("api_keys_secret_name"))
+
+
+# design-LLM settings (F10, F11). Kept apart from the teacher's DEFAULTS above, which stay as they were.
+DESIGN_DEFAULTS = {
+    "api_keys_secret_name": "design-llm/api-keys",
+    "quota_tokens_per_min": "10000",           # per-key token quota per minute (Gateway default)
+    "gateway_slots": "4",                      # = inference_slots: how many requests run at once
+    "max_queue": "4",                          # waiting places; the 9th request gets 503 at once
+    "queue_wait_ms": "500",                    # how long a queued request waits before 503
+    "open_loadtest": "true",                   # F11: the classroom's Artillery sends no key; on in the cloud
+    "open_loadtest_tokens_per_min": "53760",   # the TA key's quota (docs/RUNBOOK.md has the formula)
+}
+
+
+def design_value(stack: Stack, name: str) -> str:
+    """A design-LLM setting: `-c name=value` wins over DESIGN_DEFAULTS (same rule as the teacher's ctx)."""
+    value = stack.node.try_get_context(name)
+    return str(value) if value is not None else DESIGN_DEFAULTS[name]

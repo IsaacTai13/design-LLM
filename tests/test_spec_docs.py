@@ -30,7 +30,7 @@ def _sections():
 
 def test_spec_has_all_sections_in_order():
     text, found = _sections()
-    assert text.splitlines()[0].startswith("# ") and "v1.1" in text.splitlines()[0]
+    assert text.splitlines()[0].startswith("# ") and "v1.2" in text.splitlines()[0]
     assert sorted(found) == MARKS
     positions = [text.index("## " + mark) for mark in MARKS]
     assert positions == sorted(positions)

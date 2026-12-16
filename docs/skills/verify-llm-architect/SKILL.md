@@ -29,7 +29,8 @@ This folder is also reachable as `docs/skills/verify-design-llm` (a link).
 - Load tests: `scripts/make_artillery_keys.py` writes `load-test/keys.csv` from `LOAD_TEST_API_KEYS`
   or `--keys-file`; both Artillery YAML files send `X-API-Key` from it; `scripts/measure_throughput.py`
   reads `MEASURE_API_KEY`. Steps in `docs/RUNBOOK.md`, details in `features/load-test-keys.md`.
-- Not available yet: AWS deployment and load tests through the ALB.
+- Open load test: with `OPEN_LOADTEST=true` a request without `X-API-Key` is served as `open-loadtest`; wrong keys stay 401 (`features/open-loadtest.md`).
+- Cloud configuration is only made, never deployed, here: `cdk synth` (`features/cloud-deploy-config.md`). Deploying and measuring on AWS is done by hand from `docs/RUNBOOK.md` section 7.
 
 ## Launch
 

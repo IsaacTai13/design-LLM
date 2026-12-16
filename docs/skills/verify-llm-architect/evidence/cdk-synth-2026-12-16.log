@@ -1,0 +1,39 @@
+AI agent detected
+[WARNING] aws-cdk-lib.aws_ecs.ClusterProps#containerInsights is deprecated, and will be removed in the next major release.
+  See {@link containerInsightsV2 }
+WARNING StorageEncrypted: RDS instance should have StorageEncrypted set to true (CloudFormation Validate)
+   LlmServingStack/ConversationDb/Resource (ConversationDbDCC32DBC) aws-cdk-lib.aws_rds.CfnDBInstance
+   Suggested fix: Set StorageEncrypted to true
+   Acknowledge with 'CloudFormation-Validate::W9008'
+
+
+WARNING Enable the 'circuitBreaker' property to trigger a quicker deployment failure if tasks are failing to start up (without this setting deployments may take up to 3 hours to fail). (Construct Annotations)
+   LlmServingStack/InferenceService
+   Acknowledge with 'Annotation::@aws-cdk/aws-ecs:shouldUseCircuitBreaker'
+
+
+WARNING Enable the 'circuitBreaker' property to trigger a quicker deployment failure if tasks are failing to start up (without this setting deployments may take up to 3 hours to fail). (Construct Annotations)
+   LlmServingStack/GatewayService
+   Acknowledge with 'Annotation::@aws-cdk/aws-ecs:shouldUseCircuitBreaker'
+
+
+WARNING Enable the 'circuitBreaker' property to trigger a quicker deployment failure if tasks are failing to start up (without this setting deployments may take up to 3 hours to fail). (Construct Annotations)
+   LlmServingStack/ConversationService
+   Acknowledge with 'Annotation::@aws-cdk/aws-ecs:shouldUseCircuitBreaker'
+
+
+WARNING minHealthyPercent has not been configured so the default value of 50% is used. The number of running tasks will decrease below the desired count during deployments etc. See https://github.com/aws/aws-cdk/issues/31705 (Construct Annotations)
+   LlmServingStack/InferenceService
+   Acknowledge with 'Annotation::@aws-cdk/aws-ecs:minHealthyPercent'
+
+
+WARNING minHealthyPercent has not been configured so the default value of 50% is used. The number of running tasks will decrease below the desired count during deployments etc. See https://github.com/aws/aws-cdk/issues/31705 (Construct Annotations)
+   LlmServingStack/GatewayService
+   Acknowledge with 'Annotation::@aws-cdk/aws-ecs:minHealthyPercent'
+
+
+WARNING minHealthyPercent has not been configured so the default value of 50% is used. The number of running tasks will decrease below the desired count during deployments etc. See https://github.com/aws/aws-cdk/issues/31705 (Construct Annotations)
+   LlmServingStack/ConversationService
+   Acknowledge with 'Annotation::@aws-cdk/aws-ecs:minHealthyPercent'
+87 feature flags are not configured. Run 'cdk flags --unstable=flags' to learn more.
+exit=0

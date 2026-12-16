@@ -47,6 +47,13 @@ from pydantic import BaseModel, Field
 class Settings:
     inference_url: str = "http://localhost:8080"
     api_keys_file: str = ""
+    # F10: the same key table as the file, given as JSON text (on AWS it comes from Secrets Manager).
+    # When both are set the JSON wins, so a deployed gateway never reads a stale file.
+    api_keys_json: str = ""
+    # F11: classroom load tests send no X-API-Key. When on, a request WITHOUT the header is served as
+    # the open-loadtest identity; a wrong, revoked or empty key is still 401. Off locally, on in the cloud.
+    open_loadtest: bool = False
+    open_loadtest_tokens_per_min: int = 53760
     token_counter: str = "estimate"  # estimate | llama
     max_tokens_limit: int = 256
     max_input_tokens: int = 1536
@@ -64,6 +71,9 @@ def load_settings() -> Settings:
     return Settings(
         inference_url=os.environ.get("INFERENCE_URL", Settings.inference_url),
         api_keys_file=os.environ.get("API_KEYS_FILE", ""),
+        api_keys_json=os.environ.get("API_KEYS_JSON", "").strip(),
+        open_loadtest=os.environ.get("OPEN_LOADTEST", "").strip().lower() in ("1", "true", "yes", "on"),
+        open_loadtest_tokens_per_min=_positive_int_env("OPEN_LOADTEST_TOKENS_PER_MIN", Settings.open_loadtest_tokens_per_min),
         token_counter=counter,
         quota_tokens_per_min=_positive_int_env("QUOTA_TOKENS_PER_MIN", Settings.quota_tokens_per_min),
         gateway_slots=_positive_int_env("GATEWAY_SLOTS", Settings.gateway_slots),
@@ -200,8 +210,21 @@ class KeyStore:
                 "and fill in real keys".format(path, kind))
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
+        return cls._from_data(data)
+
+    @classmethod
+    def from_json(cls, text: str) -> "KeyStore":
+        """F10: the same table as the file, from the API_KEYS_JSON text. Bad JSON is a startup error."""
+        try:
+            data = json.loads(text)
+        except ValueError as exc:
+            raise ValueError("API_KEYS_JSON is not valid JSON: {}".format(exc)) from exc
+        return cls._from_data(data, source="API_KEYS_JSON")
+
+    @classmethod
+    def _from_data(cls, data, source: str = "API key file") -> "KeyStore":
         if not isinstance(data, dict):
-            raise ValueError("API key file must be a JSON object")
+            raise ValueError("{} must be a JSON object".format(source))
         table = {}
         for raw, entry in data.items():
             tpm = entry.get("tokens_per_minute") if isinstance(entry, dict) else None
@@ -225,6 +248,15 @@ class KeyStore:
 
     def __len__(self):
         return len(self._table)
+
+
+OPEN_LOADTEST_USER = "open-loadtest"
+
+
+def open_loadtest_identity(settings: "Settings") -> ApiKeyIdentity:
+    """F11: who a request without a key is when OPEN_LOADTEST is on; its quota is the TA key's."""
+    key_id = hashlib.sha256(OPEN_LOADTEST_USER.encode("utf-8")).hexdigest()[:12]
+    return ApiKeyIdentity(OPEN_LOADTEST_USER, key_id, settings.open_loadtest_tokens_per_min)
 
 
 # ----------------------------------------------------------------------------
@@ -658,7 +690,8 @@ def build_state(settings: Settings, *, clock=time.time, count_tokens=None, limit
     ledger = QuotaLedger(clock, settings.quota_tokens_per_min)
     return GatewayState(
         settings=settings,
-        keys=KeyStore.from_file(settings.api_keys_file),
+        keys=KeyStore.from_json(settings.api_keys_json) if settings.api_keys_json
+        else KeyStore.from_file(settings.api_keys_file),
         count_tokens=count_tokens,
         limiter=limiter if limiter is not None else QuotaRateLimiter(ledger),
         clock=clock,
@@ -855,7 +888,11 @@ async def health():
 async def chat(req: ChatRequest, request: Request):
     gw: GatewayState = request.app.state.gw
     # 0a. Who is calling: only the X-API-Key header counts (never body or URL)
-    identity = gw.keys.identify(request.headers.get("x-api-key"))
+    raw_key = request.headers.get("x-api-key")
+    identity = gw.keys.identify(raw_key)
+    if identity is None and raw_key is None and gw.settings.open_loadtest:
+        # F11: no header at all (the classroom's Artillery file). An empty or wrong key never gets here.
+        identity = open_loadtest_identity(gw.settings)
     if identity is None:
         return error_response(ErrorCode.INVALID_API_KEY)
     request.state.api_user = identity
@@ -1056,6 +1093,7 @@ async def debug_config(request: Request):
         "quota_tokens_per_min": settings.quota_tokens_per_min,
         **dataclasses.asdict(request.app.state.gw.admission.snapshot()),
         "api_keys_loaded": len(request.app.state.gw.keys),
+        "open_loadtest": settings.open_loadtest,
         "inference_read_timeout_s": INFERENCE_READ_TIMEOUT_S,
         "safety_mode": SAFETY_MODE,
         "enable_thinking": ENABLE_THINKING,
