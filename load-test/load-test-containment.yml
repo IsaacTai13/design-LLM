@@ -18,17 +18,27 @@ config:
     - name: "containment"
       duration: 240
       arrivalCount: 12
+  # keys.csv is git-ignored; write it first with scripts/make_artillery_keys.py
+  # (LOAD_TEST_API_KEYS=k1,k2,... or --keys-file api_keys.json). Each virtual user
+  # takes the next row, so the keys are used in turn.
   payload:
-    path: "prompts.csv"
-    fields:
-      - "prompt"
-    order: sequence
-    skipHeader: true
+    - path: "prompts.csv"
+      fields:
+        - "prompt"
+      order: sequence
+      skipHeader: true
+    - path: "keys.csv"
+      fields:
+        - "api_key"
+      order: sequence
+      skipHeader: true
 scenarios:
   - name: "chat"
     flow:
       - post:
           url: "/v1/chat"
+          headers:
+            X-API-Key: "{{ api_key }}"
           json:
             messages:
               - role: "user"

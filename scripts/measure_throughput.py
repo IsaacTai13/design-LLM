@@ -9,13 +9,17 @@ Then it applies Little's Law to your own numbers:
   slots_needed = arrival_rate x avg_seconds_per_request
   max_sustainable_rate = slots / avg_seconds_per_request
 
+Every request carries the key from MEASURE_API_KEY in the X-API-Key header
+(never in the URL or body, never printed). Without it the script exits 2.
+
 Usage:
-  python3 scripts/measure_throughput.py --url http://$ALB_DNS --slots 4
+  MEASURE_API_KEY=<a non-revoked key> python3 scripts/measure_throughput.py --url http://$ALB_DNS --slots 4
 """
 import argparse
 import asyncio
 import os
 import statistics
+import sys
 import time
 
 import httpx
@@ -73,7 +77,13 @@ async def main():
     parser.add_argument("--repeats", type=int, default=3)
     args = parser.parse_args()
 
-    async with httpx.AsyncClient(timeout=httpx.Timeout(300.0)) as client:
+    api_key = os.environ.get("MEASURE_API_KEY", "").strip()
+    if not api_key:
+        print("MEASURE_API_KEY is not set: put a non-revoked gateway key in it "
+              "(it is sent as the X-API-Key header). No request was sent.", file=sys.stderr)
+        return 2
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(300.0), headers={"X-API-Key": api_key}) as client:
         print("Target: {}  slots: {}  max_tokens: {}\n".format(args.url, args.slots, args.max_tokens))
 
         print("Warming up (first request may include model page-in)...")
@@ -93,7 +103,7 @@ async def main():
         full_ok = summarize("Phase 2 - {} requests at once (all slots busy)".format(args.slots), full)
 
     if not single_ok or not full_ok:
-        return
+        return 0
 
     total_tokens = sum(r["tokens"] for r in full_ok)
     aggregate = total_tokens / elapsed
@@ -113,7 +123,8 @@ async def main():
     print("\nCaveat: 'slots needed' assumes each slot keeps the full-load speed.")
     print("Adding slots on the same vCPUs makes every request slower, so the")
     print("real number is higher. Re-run with a different inference_slots to see.")
+    return 0
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    sys.exit(asyncio.run(main()))

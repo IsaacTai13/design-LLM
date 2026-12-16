@@ -1,6 +1,9 @@
 {
   "replace-me-alice-key": {"user": "alice", "revoked": false},
   "replace-me-person-a-key": {"user": "person-a", "revoked": false, "tokens_per_minute": 10000},
-  "replace-me-loadtest-key": {"user": "loadtest", "revoked": false, "tokens_per_minute": 60000},
+  "replace-me-loadtest-1-key": {"user": "loadtest-1", "revoked": false, "tokens_per_minute": 60000},
+  "replace-me-loadtest-2-key": {"user": "loadtest-2", "revoked": false, "tokens_per_minute": 60000},
+  "replace-me-loadtest-3-key": {"user": "loadtest-3", "revoked": false, "tokens_per_minute": 60000},
+  "replace-me-loadtest-4-key": {"user": "loadtest-4", "revoked": false, "tokens_per_minute": 60000},
   "replace-me-revoked-key": {"user": "former-member", "revoked": true}
 }
