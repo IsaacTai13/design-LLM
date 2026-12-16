@@ -5,75 +5,252 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Design Claude</title>
 <style>
-  /* ---------- Layout: sidebar on the left, chat on the right ---------- */
+  /* ---------- Colors and sizes in one place ---------- */
+  :root {
+    --bg: #f7f7f8;          /* page background */
+    --panel: #ffffff;       /* cards, chat area */
+    --side: #f0f1f4;        /* sidebar */
+    --line: #e3e5ea;        /* borders */
+    --text: #1d2129;
+    --muted: #6b7280;
+    --accent: #4f46e5;      /* buttons, your messages */
+    --accent-soft: #eef0ff;
+    --danger: #c0362c;
+    --danger-soft: #fdf1f0;
+    --warn: #a15c07;
+    --warn-soft: #fdf6e7;
+    --radius: 14px;
+    --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 4px 16px rgba(16, 24, 40, .06);
+  }
+  /* Dark mode: the same names, darker values (toggle in the chat header). */
+  body.dark {
+    --bg: #0f1115; --panel: #16181d; --side: #111318; --line: #262a33;
+    --text: #e8eaef; --muted: #9aa1ad; --accent: #7c74ff; --accent-soft: #24234a;
+    --danger: #ff7b72; --danger-soft: #2a1716; --warn: #f0b45a; --warn-soft: #2a2213;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .4);
+  }
+  body.dark button:hover:not(:disabled) { background: #1f2229; }
+  body.dark #conversation-list li:hover { background: #1b1e24; }
+  body.dark .pill.failed, body.dark .pill.blocked { background: #3a1d1b; }
+  body.dark .row.bad .bubble { border-color: #4a2523; }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 15px/1.5 -apple-system, "Segoe UI", sans-serif; color: #1f2328; background: #f6f7f9; }
-  button { font: inherit; cursor: pointer; border: 1px solid #c9ced6; background: #fff; border-radius: 6px; padding: 6px 12px; }
-  button.primary { background: #2f5bd3; color: #fff; border-color: #2f5bd3; }
-  button:disabled { opacity: .45; cursor: default; }
-  input, textarea { font: inherit; border: 1px solid #c9ced6; border-radius: 6px; padding: 8px; width: 100%; }
+  html, body { height: 100%; }
+  body { margin: 0; font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+         color: var(--text); background: var(--bg); -webkit-font-smoothing: antialiased; }
+  button { font: inherit; cursor: pointer; border: 1px solid var(--line); background: var(--panel);
+           color: var(--text); border-radius: 10px; padding: 7px 14px; transition: background .15s, border-color .15s; }
+  button:hover:not(:disabled) { background: #f4f5f7; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.primary:hover:not(:disabled) { background: #4338ca; }
+  button:disabled { opacity: .4; cursor: default; }
+  input, textarea { font: inherit; color: var(--text); }
 
-  #login { max-width: 420px; margin: 12vh auto; background: #fff; padding: 28px; border-radius: 10px; border: 1px solid #e1e4e8; }
-  #login h1 { margin: 0 0 6px; font-size: 22px; }
-  #login p { color: #59636e; margin: 0 0 16px; }
-  #login .row { display: flex; gap: 8px; }
-  .error-text { color: #b42318; min-height: 1.5em; margin-top: 8px; }
+  /* ---------- Screen 1: API key ---------- */
+  #login { min-height: 100%; display: grid; place-items: center; padding: 24px;
+           background: radial-gradient(1200px 600px at 50% -10%, #e9ebff 0%, var(--bg) 60%); }
+  .login-card { width: 100%; max-width: 420px; background: var(--panel); border: 1px solid var(--line);
+                border-radius: 18px; padding: 32px; box-shadow: var(--shadow); }
+  .logo { width: 44px; height: 44px; border-radius: 12px; background: var(--accent); color: #fff;
+          display: grid; place-items: center; font-weight: 700; font-size: 18px; margin-bottom: 16px; }
+  .login-card h1 { margin: 0 0 6px; font-size: 22px; letter-spacing: -.01em; }
+  .login-card p { color: var(--muted); margin: 0 0 20px; font-size: 14px; }
+  .login-card label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+  .login-card .row { display: flex; gap: 8px; }
+  .login-card input { flex: 1; border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; outline: none; }
+  .login-card input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .error-text { color: var(--danger); min-height: 1.5em; margin-top: 10px; font-size: 14px; }
 
+  /* ---------- Screen 2: sidebar + chat ---------- */
   #app { display: flex; height: 100vh; }
-  aside { width: 260px; background: #fff; border-right: 1px solid #e1e4e8; display: flex; flex-direction: column; }
-  aside .who { padding: 14px; border-bottom: 1px solid #e1e4e8; display: flex; justify-content: space-between; align-items: center; }
-  aside .who b { font-size: 14px; }
-  aside .new { margin: 12px 14px; }
+  #app[hidden], #login[hidden] { display: none; }
+  aside { width: 272px; background: var(--side); border-right: 1px solid var(--line);
+          display: flex; flex-direction: column; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 18px 16px 8px; font-weight: 700; }
+  .brand .logo { width: 30px; height: 30px; border-radius: 9px; font-size: 14px; margin: 0; }
+  aside .new { margin: 10px 14px 14px; padding: 9px 14px; display: flex; align-items: center; gap: 8px;
+               justify-content: center; font-weight: 600; }
+  .section-label { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase;
+                   letter-spacing: .04em; padding: 0 18px 6px; }
   #conversation-list { list-style: none; margin: 0; padding: 0 8px; overflow-y: auto; flex: 1; }
-  #conversation-list li { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; border-radius: 6px; cursor: pointer; }
-  #conversation-list li:hover { background: #f0f2f5; }
-  #conversation-list li.active { background: #e3eafc; }
+  #conversation-list li { display: flex; align-items: center; justify-content: space-between; gap: 6px;
+                          padding: 8px 10px; border-radius: 10px; cursor: pointer; font-size: 14px; }
+  #conversation-list li:hover { background: #e6e8ed; }
+  #conversation-list li.active { background: var(--panel); box-shadow: var(--shadow); font-weight: 600; }
   #conversation-list li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #conversation-list li button { border: none; background: none; color: #8c959f; padding: 0 4px; }
+  #conversation-list li button { border: none; background: none; color: var(--muted); padding: 0 6px;
+                                 font-size: 18px; line-height: 1; opacity: 0; border-radius: 6px; }
+  #conversation-list li:hover button, #conversation-list li.active button { opacity: 1; }
+  #conversation-list li button:hover { color: var(--danger); background: var(--danger-soft); }
+  .who { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-top: 1px solid var(--line); }
+  .avatar { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center;
+            font-weight: 700; font-size: 14px; flex: none; text-transform: uppercase; }
+  .avatar.me { background: var(--accent-soft); color: var(--accent); }
+  .avatar.ai { background: var(--accent); color: #fff; font-size: 12px; }
+  .who .name { flex: 1; min-width: 0; font-size: 14px; }
+  .who .name small { display: block; color: var(--muted); font-size: 12px; line-height: 1.2; }
+  .who button { font-size: 13px; padding: 5px 10px; }
 
-  main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-  #messages { flex: 1; overflow-y: auto; padding: 20px 28px; }
-  .empty { color: #8c959f; text-align: center; margin-top: 20vh; }
-  .bubble { max-width: 760px; margin: 0 0 14px; padding: 10px 14px; border-radius: 10px; white-space: pre-wrap; word-wrap: break-word; }
-  .bubble.user { background: #2f5bd3; color: #fff; margin-left: auto; }
-  .bubble.assistant { background: #fff; border: 1px solid #e1e4e8; }
-  .bubble .meta { font-size: 12px; margin-top: 6px; color: #8c959f; white-space: normal; }
-  .bubble.bad { border-color: #f1b5ae; background: #fff6f5; }
-  .bubble.bad .meta { color: #b42318; }
+  main { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--panel); }
+  .chat-header { height: 56px; display: flex; align-items: center; gap: 8px; padding: 0 20px 0 28px;
+                 border-bottom: 1px solid var(--line); font-weight: 600; }
+  .chat-header span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chat-header button { font-size: 13px; font-weight: 500; padding: 5px 11px; }
+  .chat-header button.on { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
 
-  #status { padding: 6px 28px; font-size: 13px; color: #59636e; min-height: 30px; border-top: 1px solid #e1e4e8; background: #fff; }
-  form { display: flex; gap: 8px; padding: 12px 28px 18px; background: #fff; }
-  form textarea { resize: none; height: 56px; }
+  /* ---------- "Under the hood" panel: what the system did for the last answer ---------- */
+  .chat-area { flex: 1; display: flex; min-height: 0; }
+  .chat-column { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #inspector { width: 300px; border-left: 1px solid var(--line); background: var(--side);
+               padding: 18px; overflow-y: auto; font-size: 14px; }
+  #inspector[hidden] { display: none; }
+  #inspector h3 { margin: 0 0 4px; font-size: 15px; }
+  #inspector .sub { color: var(--muted); font-size: 12px; margin: 0 0 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; }
+  .card .k { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  .card .v { font-size: 22px; font-weight: 700; letter-spacing: -.01em; margin-top: 2px; }
+  .card .v small { font-size: 13px; font-weight: 500; color: var(--muted); }
+  .card .note { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .bar { height: 6px; background: var(--line); border-radius: 999px; margin-top: 8px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--accent); border-radius: 999px; width: 0; transition: width .4s; }
+  .card.recall .v { color: var(--accent); }
+  #messages { flex: 1; overflow-y: auto; padding: 28px 28px 8px; }
+  .thread { max-width: 780px; margin: 0 auto; }
+
+  .empty { text-align: center; margin: 14vh auto 0; max-width: 460px; color: var(--muted); }
+  .empty h2 { color: var(--text); font-size: 22px; margin: 0 0 6px; letter-spacing: -.01em; }
+  .empty .logo { margin: 0 auto 16px; }
+  .chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 18px; }
+  .chips button { border-radius: 999px; font-size: 13px; padding: 6px 12px; color: var(--text); }
+
+  .row { display: flex; gap: 12px; margin: 0 0 18px; }
+  .row.user { justify-content: flex-end; }
+  .bubble { max-width: 82%; white-space: pre-wrap; word-wrap: break-word; }
+  .row.user .bubble { background: var(--accent); color: #fff; padding: 10px 14px;
+                      border-radius: 18px 18px 4px 18px; }
+  .row.assistant .bubble { padding: 4px 2px; }
+  .bubble .typing { display: inline-flex; gap: 4px; padding: 6px 0; }
+  .bubble .typing i { width: 6px; height: 6px; border-radius: 50%; background: #b8bcc6;
+                      animation: blink 1.2s infinite ease-in-out; }
+  .bubble .typing i:nth-child(2) { animation-delay: .15s; }
+  .bubble .typing i:nth-child(3) { animation-delay: .3s; }
+  @keyframes blink { 0%, 80%, 100% { opacity: .3; } 40% { opacity: 1; } }
+  .bubble .meta { font-size: 12px; margin-top: 6px; white-space: normal; display: flex;
+                  align-items: center; flex-wrap: wrap; gap: 8px; }
+  .bubble .meta:empty { display: none; }
+  .row.bad .bubble { background: var(--danger-soft); border: 1px solid #f3c8c3; border-radius: 12px; padding: 10px 14px; }
+  .pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-weight: 600; font-size: 12px; }
+  .pill.failed, .pill.blocked { background: #fbe0dd; color: var(--danger); }
+  .pill.incomplete, .pill.pending { background: var(--warn-soft); color: var(--warn); }
+  .meta .detail { color: var(--muted); }
+  .bubble code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--accent-soft);
+                 padding: 1px 5px; border-radius: 5px; }
+  .row.user .bubble code { background: rgba(255, 255, 255, .2); }
+  .meta button { font-size: 12px; padding: 3px 10px; border-radius: 8px; }
+
+  /* ---------- Bottom: status line + message box ---------- */
+  .composer-wrap { padding: 8px 28px 20px; }
+  .composer-inner { max-width: 780px; margin: 0 auto; }
+  #status { font-size: 13px; color: var(--muted); min-height: 24px; padding: 0 4px 6px;
+            display: flex; align-items: center; gap: 8px; }
+  #status.busy::before { content: ""; width: 12px; height: 12px; border-radius: 50%; flex: none;
+                         border: 2px solid var(--accent-soft); border-top-color: var(--accent);
+                         animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  form { display: flex; align-items: flex-end; gap: 8px; border: 1px solid var(--line); border-radius: 16px;
+         padding: 8px 8px 8px 14px; background: var(--panel); box-shadow: var(--shadow); }
+  form:focus-within { border-color: #c7c9f5; }
+  form textarea { flex: 1; border: none; outline: none; resize: none; background: transparent;
+                  min-height: 24px; max-height: 200px; padding: 6px 0; line-height: 1.5; }
+  form button { width: 38px; height: 38px; padding: 0; border-radius: 11px; display: grid; place-items: center; flex: none; }
+  form button svg { width: 18px; height: 18px; }
+  #stop-button:not(:disabled) { background: var(--text); color: #fff; border-color: var(--text); }
+  .hint { text-align: center; font-size: 12px; color: var(--muted); margin-top: 8px; }
+
+  @media (max-width: 1100px) { #inspector { display: none; } }
+  @media (max-width: 720px) { aside { display: none; } #messages, .composer-wrap { padding-left: 14px; padding-right: 14px; } }
 </style>
 </head>
 <body>
 
 <!-- ======================= Screen 1: enter your API key ======================= -->
 <div id="login">
-  <h1>Design Claude</h1>
-  <p>Enter your personal API key. It stays in this tab's memory only and is forgotten when you reload.</p>
-  <div class="row">
-    <input id="key-input" type="password" placeholder="dc-..." autocomplete="off">
-    <button class="primary" id="key-button">Use key</button>
+  <div class="login-card">
+    <div class="logo">DC</div>
+    <h1>Welcome to Design Claude</h1>
+    <p>Each test user has a personal API key. It stays in this tab's memory only and is forgotten when you reload the page.</p>
+    <label for="key-input">API key</label>
+    <div class="row">
+      <input id="key-input" type="password" placeholder="dc-..." autocomplete="off">
+      <button class="primary" id="key-button">Continue</button>
+    </div>
+    <div class="error-text" id="login-error"></div>
   </div>
-  <div class="error-text" id="login-error"></div>
 </div>
 
 <!-- ======================= Screen 2: the chat ======================= -->
 <div id="app" hidden>
   <aside>
-    <div class="who"><span>User: <b id="user-label"></b></span><button id="switch-button">Switch user</button></div>
-    <button class="new" id="new-button">+ New chat</button>
+    <div class="brand"><div class="logo">DC</div>Design Claude</div>
+    <button class="new primary" id="new-button">+ New chat</button>
+    <div class="section-label">Conversations</div>
     <ul id="conversation-list"></ul>
+    <div class="who">
+      <div class="avatar me" id="user-avatar"></div>
+      <div class="name"><b id="user-label"></b><small>Signed in with API key</small></div>
+      <button id="switch-button">Switch</button>
+    </div>
   </aside>
   <main>
-    <div id="messages"><div class="empty">Pick a conversation or start a new one.</div></div>
-    <div id="status"></div>
-    <form id="send-form">
-      <textarea id="input" placeholder="Ask something... (Enter to send, Shift+Enter for a new line)"></textarea>
-      <button class="primary" id="send-button" type="submit">Send</button>
-      <button id="stop-button" type="button" disabled>Stop</button>
-    </form>
+    <div class="chat-header">
+      <span id="chat-title">New chat</span>
+      <button id="inspector-button" class="on" title="Show what the system did for the last answer">Under the hood</button>
+      <button id="theme-button" title="Switch light / dark">Dark</button>
+    </div>
+    <div class="chat-area">
+    <div class="chat-column">
+    <div id="messages"></div>
+    <div class="composer-wrap">
+      <div class="composer-inner">
+        <div id="status"></div>
+        <form id="send-form">
+          <textarea id="input" rows="1" placeholder="Message Design Claude..."></textarea>
+          <button id="stop-button" type="button" title="Stop" disabled>
+            <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+          </button>
+          <button class="primary" id="send-button" type="submit" title="Send">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+          </button>
+        </form>
+        <div class="hint">Enter to send, Shift+Enter for a new line. Answers come from a small 2B model and can be wrong.</div>
+      </div>
+    </div>
+    </div>
+    <div id="inspector">
+      <h3>Under the hood</h3>
+      <p class="sub" id="ins-sub">Send a message to see what the system did.</p>
+      <div class="card">
+        <div class="k">History sent</div>
+        <div class="v" id="ins-history">-</div>
+        <div class="note">Earlier question/answer pairs sent to the model this time.</div>
+      </div>
+      <div class="card recall">
+        <div class="k">Recalled as relevant</div>
+        <div class="v" id="ins-recalled">-</div>
+        <div class="note">Old turns brought back because they match your question (BM25 keyword search).</div>
+      </div>
+      <div class="card">
+        <div class="k">Input tokens (estimate)</div>
+        <div class="v" id="ins-tokens">-</div>
+        <div class="bar"><i id="ins-bar"></i></div>
+        <div class="note">Budget per request: 1,536 tokens (shared spec).</div>
+      </div>
+      <div class="card">
+        <div class="k">First words</div>
+        <div class="v" id="ins-ttft">-</div>
+        <div class="note" id="ins-total">Time to first token, then total time.</div>
+      </div>
+    </div>
+    </div>
   </main>
 </div>
 
@@ -98,13 +275,20 @@ const STAGE_TEXT = {
   answering: "Answering...",
 };
 
-// Text shown under an answer that did not finish normally.
+// Label shown under an answer that did not finish normally.
 const STATUS_TEXT = {
   incomplete: "Incomplete - not used as history",
   failed: "Failed",
   blocked: "Blocked by the safety filter",
   pending: "Still being answered...",
 };
+
+// Example first messages on an empty chat (they show the memory feature).
+const SUGGESTIONS = [
+  "My dog's name is Biscuit.",
+  "What is my dog's name?",
+  "Explain a load balancer in one sentence.",
+];
 
 // ============================================================================
 // Talking to our server
@@ -132,8 +316,49 @@ function handleError(err) {
     signOut();
     $("login-error").textContent = err.message;
   } else {
-    $("status").textContent = err.message;
+    setStatus(err.message);
   }
+}
+
+// Fill the "Under the hood" panel. Fields come from the server's
+// "status" and "done" events; anything missing is left as it is.
+let lastAvailable;   // "of N turns": only the status event carries N, so remember it
+function showInspector(info) {
+  if (info.history_turns_available !== undefined) lastAvailable = info.history_turns_available;
+  if (info.history_turns !== undefined) {
+    $("ins-history").innerHTML = "";
+    $("ins-history").append(String(info.history_turns));
+    if (lastAvailable !== undefined) {
+      const small = document.createElement("small");
+      small.textContent = " of " + lastAvailable + " turns";
+      $("ins-history").append(small);
+    }
+  }
+  if (info.recalled_turns !== undefined) $("ins-recalled").textContent = String(info.recalled_turns);
+  if (info.est_input_tokens !== undefined) {
+    $("ins-tokens").innerHTML = "";
+    $("ins-tokens").append(info.est_input_tokens.toLocaleString());
+    const small = document.createElement("small");
+    small.textContent = " / 1,536";
+    $("ins-tokens").append(small);
+    $("ins-bar").style.width = Math.min(100, 100 * info.est_input_tokens / 1536) + "%";
+  }
+  if (info.ttft !== undefined) $("ins-ttft").textContent = info.ttft;
+  if (info.total !== undefined) $("ins-total").textContent = "Total " + info.total + " for the whole answer.";
+  if (info.sub !== undefined) $("ins-sub").textContent = info.sub;
+}
+
+function resetInspector() {
+  for (const id of ["ins-history", "ins-recalled", "ins-tokens", "ins-ttft"]) $(id).textContent = "-";
+  $("ins-bar").style.width = "0";
+  $("ins-total").textContent = "Time to first token, then total time.";
+  $("ins-sub").textContent = "Send a message to see what the system did.";
+}
+
+// The small line above the message box. busy=true shows a spinner.
+function setStatus(text, busy) {
+  $("status").textContent = text;
+  $("status").classList.toggle("busy", !!busy);
 }
 
 // ============================================================================
@@ -148,9 +373,12 @@ async function useKey() {
     const me = await api("GET", "/api/me");     // check the key right away
     $("key-input").value = "";
     $("user-label").textContent = me.user_id;
+    $("user-avatar").textContent = me.user_id.slice(0, 1);
     $("login").hidden = true;
     $("app").hidden = false;
+    showEmpty("Pick a conversation or start a new one.");
     await refreshConversations();
+    $("input").focus();
   } catch (err) {
     apiKey = null;
     $("login-error").textContent = err.message;
@@ -163,8 +391,10 @@ function signOut() {
   apiKey = null;
   currentConversationId = null;
   $("conversation-list").innerHTML = "";
-  $("messages").innerHTML = '<div class="empty">Pick a conversation or start a new one.</div>';
-  $("status").textContent = "";
+  $("messages").innerHTML = "";
+  $("chat-title").textContent = "New chat";
+  resetInspector();
+  setStatus("");
   $("input").value = "";
   $("login-error").textContent = "";
   $("app").hidden = true;
@@ -180,11 +410,14 @@ async function refreshConversations() {
   ul.innerHTML = "";
   for (const conv of list) {
     const li = document.createElement("li");
-    if (conv.id === currentConversationId) li.className = "active";
+    if (conv.id === currentConversationId) {
+      li.className = "active";
+      $("chat-title").textContent = conv.title;
+    }
     const title = document.createElement("span");
     title.textContent = conv.title;           // textContent: never run user text as HTML
     const del = document.createElement("button");
-    del.textContent = "x";
+    del.textContent = "\u00d7";               // the "x" multiplication sign
     del.title = "Delete";
     del.onclick = (e) => { e.stopPropagation(); deleteConversation(conv.id); };
     li.append(title, del);
@@ -209,7 +442,8 @@ async function deleteConversation(id) {
     await api("DELETE", "/api/conversations/" + id);
     if (id === currentConversationId) {
       currentConversationId = null;
-      $("messages").innerHTML = '<div class="empty">Pick a conversation or start a new one.</div>';
+      $("chat-title").textContent = "New chat";
+      showEmpty("Pick a conversation or start a new one.");
     }
     await refreshConversations();
   } catch (err) { handleError(err); }
@@ -228,42 +462,101 @@ async function openConversation(id) {
 // ============================================================================
 // Messages (right side)
 // ============================================================================
-function addBubble(role, text) {
+// The message list sits in a centered column (.thread) inside #messages.
+function thread() {
+  let t = $("messages").querySelector(".thread");
+  if (!t) {
+    $("messages").innerHTML = "";
+    t = document.createElement("div");
+    t.className = "thread";
+    $("messages").append(t);
+  }
+  return t;
+}
+
+// Welcome screen with clickable example messages.
+function showEmpty(subtitle) {
+  const box = $("messages");
+  box.innerHTML = "";
   const div = document.createElement("div");
-  div.className = "bubble " + role;
+  div.className = "empty";
+  div.innerHTML = '<div class="logo">DC</div><h2>How can I help?</h2><p></p><div class="chips"></div>';
+  div.querySelector("p").textContent = subtitle;
+  for (const text of SUGGESTIONS) {
+    const chip = document.createElement("button");
+    chip.textContent = text;
+    chip.onclick = () => { $("input").value = text; autoGrow(); $("input").focus(); };
+    div.querySelector(".chips").append(chip);
+  }
+  box.append(div);
+}
+
+// Show the model's light Markdown nicely: **bold**, `code`, "- " bullets.
+// Safety: the text is HTML-escaped FIRST, so nothing the user or the model
+// writes can ever run as HTML or script. Only our own tags are added after.
+function renderText(el, text) {
+  const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  el.innerHTML = escaped
+    .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+    .replace(/^[-*] /gm, "\u2022 ");
+}
+
+// One message row. Returns the parts the caller fills in:
+//   div  = the row (add "bad" to mark a failed answer)
+//   body = where the text goes
+//   meta = the small line under the text (status, Retry)
+function addBubble(role, text) {
+  const row = document.createElement("div");
+  row.className = "row " + role;
+  const bubble = document.createElement("div");
+  bubble.className = "bubble";
   const body = document.createElement("div");
-  body.textContent = text;
+  renderText(body, text);
   const meta = document.createElement("div");
   meta.className = "meta";
-  div.append(body, meta);
+  bubble.append(body, meta);
+  if (role === "assistant") {
+    const avatar = document.createElement("div");
+    avatar.className = "avatar ai";
+    avatar.textContent = "DC";
+    row.append(avatar);
+  }
+  row.append(bubble);
   const box = $("messages");
-  box.querySelector(".empty")?.remove();
-  box.append(div);
+  thread().append(row);
   box.scrollTop = box.scrollHeight;
-  return { div, body, meta };
+  return { div: row, body, meta };
 }
 
 function renderMessages(messages) {
-  const box = $("messages");
-  box.innerHTML = "";
   if (messages.length === 0) {
-    box.innerHTML = '<div class="empty">Say hello to start this conversation.</div>';
+    showEmpty("Say hello to start this conversation.");
     return;
   }
+  $("messages").innerHTML = "";
   let lastQuestion = null;
   for (const m of messages) {
     const b = addBubble(m.role, m.content);
     if (m.role === "user") { lastQuestion = m; continue; }
     if (m.status !== "complete") {
       b.div.classList.add("bad");
-      b.meta.textContent = STATUS_TEXT[m.status] + (m.error_message ? ": " + m.error_message : "");
+      const pill = document.createElement("span");
+      pill.className = "pill " + m.status;
+      pill.textContent = STATUS_TEXT[m.status];
+      b.meta.append(pill);
+      if (m.error_message) {
+        const detail = document.createElement("span");
+        detail.className = "detail";
+        detail.textContent = m.error_message;
+        b.meta.append(detail);
+      }
       // A Retry button for answers that failed or stopped. It re-sends the
       // SAME client_msg_id, so the server reuses the rows (no duplicates).
       if ((m.status === "failed" || m.status === "incomplete") && lastQuestion) {
         const q = lastQuestion;
         const retry = document.createElement("button");
         retry.textContent = "Retry";
-        retry.style.marginLeft = "8px";
         retry.onclick = () => sendMessage(q.content, q.client_msg_id);
         b.meta.append(retry);
       }
@@ -278,7 +571,7 @@ function startTimer(getLabel) {
   const t0 = performance.now();
   stopTimer();
   const tick = () => {
-    $("status").textContent = getLabel() + "  " + ((performance.now() - t0) / 1000).toFixed(1) + " s";
+    setStatus(getLabel() + "  " + ((performance.now() - t0) / 1000).toFixed(1) + " s", true);
   };
   tick();
   timer = setInterval(tick, 100);
@@ -288,6 +581,13 @@ function stopTimer() { if (timer) clearInterval(timer); timer = null; }
 function setBusy(busy) {
   $("send-button").disabled = busy;
   $("stop-button").disabled = !busy;
+}
+
+// The message box grows with its text, up to a limit.
+function autoGrow() {
+  const box = $("input");
+  box.style.height = "auto";
+  box.style.height = Math.min(box.scrollHeight, 200) + "px";
 }
 
 async function sendMessage(text, clientMsgId) {
@@ -303,11 +603,14 @@ async function sendMessage(text, clientMsgId) {
   clientMsgId = clientMsgId || crypto.randomUUID();   // new question -> new id
 
   // 1. Show the question and an empty answer RIGHT AWAY (spec: react within 100 ms).
+  if ($("messages").querySelector(".empty")) $("messages").innerHTML = "";
   addBubble("user", text);
   const answer = addBubble("assistant", "");
+  answer.body.innerHTML = '<span class="typing"><i></i><i></i><i></i></span>';
   let label = "Sending...";
   const t0 = performance.now();
   let firstWordAt = null;
+  let answerText = "";
   startTimer(() => label);
   setBusy(true);
 
@@ -321,6 +624,14 @@ async function sendMessage(text, clientMsgId) {
   function handleEvent(ev) {
     if (ev.type === "status") {
       label = STAGE_TEXT[ev.stage] || "Working...";
+      if (ev.stage === "waiting_for_model") {
+        showInspector({
+          history_turns: ev.history_turns,
+          history_turns_available: ev.history_turns_available,
+          recalled_turns: ev.recalled_turns,
+          sub: "Waiting for the model...",
+        });
+      }
       if (ev.stage === "waiting_for_model" && ev.history_turns !== undefined) {
         label += " (sending " + ev.history_turns + " of " + ev.history_turns_available + " earlier turns";
         if (ev.recalled_turns) label += ", " + ev.recalled_turns + " recalled as relevant";
@@ -329,7 +640,8 @@ async function sendMessage(text, clientMsgId) {
     } else if (ev.type === "delta") {
       if (firstWordAt === null) firstWordAt = performance.now() - t0;
       label = STAGE_TEXT.answering;
-      answer.body.textContent += ev.text;
+      answerText += ev.text;
+      renderText(answer.body, answerText);     // also removes the typing dots
       $("messages").scrollTop = $("messages").scrollHeight;
     } else if (ev.type === "done") {
       finished = ev;
@@ -381,16 +693,28 @@ async function sendMessage(text, clientMsgId) {
   const first = firstWordAt === null ? "-" : (firstWordAt / 1000).toFixed(1);
 
   if (finished) {
-    $("status").textContent = "Answered in " + total + " s (first words after " + first + " s, "
-      + finished.history_turns + " earlier turns sent).";
+    let text = "Answered in " + total + " s (first words after " + first + " s, "
+      + finished.history_turns + " earlier turns sent";
+    if (finished.recalled_turns) text += ", " + finished.recalled_turns + " recalled as relevant";
+    setStatus(text + ").");
+    showInspector({
+      history_turns: finished.history_turns,
+      recalled_turns: finished.recalled_turns || 0,
+      est_input_tokens: finished.est_input_tokens,
+      ttft: first + " s",
+      total: total + " s",
+      sub: "For the last answer.",
+    });
   } else if (stopped) {
-    $("status").textContent = "Stopped by you after " + total + " s. The partial answer is kept but marked incomplete.";
+    setStatus("Stopped by you after " + total + " s. The partial answer is kept but marked incomplete.");
   } else if (failure) {
     if (failure.status === 401 || failure.error === "invalid_api_key") {
       handleError({ status: 401, message: failure.message });
       return;
     }
-    $("status").textContent = failure.message;
+    setStatus(failure.message);
+  } else {
+    setStatus("");
   }
 
   // 4. Reload from the server, so the screen shows exactly what was saved
@@ -415,8 +739,19 @@ $("send-form").addEventListener("submit", (e) => {
   const text = $("input").value.trim();
   if (!text || activeRequest) return;
   $("input").value = "";
+  autoGrow();
   sendMessage(text);
 });
+$("input").addEventListener("input", autoGrow);
+$("inspector-button").onclick = () => {
+  const panel = $("inspector");
+  panel.hidden = !panel.hidden;
+  $("inspector-button").classList.toggle("on", !panel.hidden);
+};
+$("theme-button").onclick = () => {
+  const dark = document.body.classList.toggle("dark");
+  $("theme-button").textContent = dark ? "Light" : "Dark";
+};
 $("input").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("send-form").requestSubmit(); }
 });
