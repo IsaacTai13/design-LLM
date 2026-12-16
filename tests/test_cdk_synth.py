@@ -102,7 +102,12 @@ def test_conversation_service(template):
     generated = [s["Properties"]["GenerateSecretString"] for s in template.find_resources("AWS::SecretsManager::Secret").values()
                  if "GenerateSecretString" in s["Properties"]]
     assert len(generated) == 1 and generated[0]["GenerateStringKey"] == "password"
-    assert all(c in generated[0]["ExcludeCharacters"] for c in "@:/?#%")
+    # Asked for as ExcludePunctuation. Listing all punctuation in ExcludeCharacters is refused by the real
+    # Secrets Manager ("All characters of the desired type have been excluded"), which a synth cannot see.
+    assert generated[0].get("ExcludePunctuation") is True
+    assert not generated[0].get("ExcludeCharacters")
+    # the secret is attached to the database, so RDS has something to read host and port from
+    template.has_resource_properties("AWS::SecretsManager::SecretTargetAttachment", {"TargetType": "AWS::RDS::DBInstance"})
 
 
 def test_safety_mode_can_still_be_turned_off():

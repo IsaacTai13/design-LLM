@@ -387,6 +387,23 @@ class LlmServingStack(Stack):
         # it again here replaces the teacher's value in the same container (a map assignment).
         gw_container.add_environment("SAFETY_MODE", design("safety_mode"))
 
+        # The database password is made by Secrets Manager. No punctuation at all, because the start command
+        # below puts it into a postgresql:// URL. It is asked for as ExcludePunctuation: listing every
+        # punctuation character in ExcludeCharacters makes Secrets Manager answer "All characters of the
+        # desired type have been excluded" and the whole deploy rolls back (2026-12-16).
+        db_secret = secretsmanager.Secret(
+            self,
+            "ConversationDbSecret",
+            description="Conversation database login (generated)",
+            generate_secret_string=secretsmanager.SecretStringGenerator(
+                secret_string_template='{"username":"conv"}',
+                generate_string_key="password",
+                exclude_punctuation=True,
+                password_length=30,
+            ),
+            removal_policy=RemovalPolicy.DESTROY,
+        )
+
         # Person A's conversation service and its database (minimum size, deleted with the stack).
         db = rds.DatabaseInstance(
             self,
@@ -403,10 +420,7 @@ class LlmServingStack(Stack):
             storage_encrypted=True,  # no extra cost; the synth check warns without it
             removal_policy=RemovalPolicy.DESTROY,
             database_name="conversations",
-            # No punctuation: the password is put into a postgresql:// URL by the start command below.
-            credentials=rds.Credentials.from_generated_secret(
-                "conv", exclude_characters="!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~ "
-            ),
+            credentials=rds.Credentials.from_secret(db_secret),
         )
 
         conv_task = ecs.FargateTaskDefinition(
@@ -424,6 +438,8 @@ class LlmServingStack(Stack):
                 "GATEWAY_URL": "http://{}".format(public_alb.load_balancer_dns_name),
             },
             secrets={
+                # db.secret, not db_secret: it is the copy attached to the database, so host and port are in it
+                # and the service waits for the attachment before its tasks start.
                 "API_KEYS_JSON": ecs_api_keys,
                 "DB_HOST": ecs.Secret.from_secrets_manager(db.secret, "host"),
                 "DB_PORT": ecs.Secret.from_secrets_manager(db.secret, "port"),
