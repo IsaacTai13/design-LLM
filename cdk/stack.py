@@ -482,6 +482,79 @@ class LlmServingStack(Stack):
             health_check=elbv2.HealthCheck(path="/health", interval=Duration.seconds(15)),
             deregistration_delay=Duration.seconds(30),
         )
+        # ------------------------------------------------------------------
+        # More CloudWatch: errors, CPU/memory of every service, the database, and four alarms.
+        # Why: the teacher's dashboard has no 503 count and only the inference CPU, so a
+        # load test could not be read from it. Everything here is a CloudWatch setting that
+        # AWS already records (no task, image or ALB changes); the alarms send no notification.
+        # ------------------------------------------------------------------
+        def alb_count(alb_name_metric: str, label: str):
+            return alb_metric(public_alb, alb_name_metric, "Sum", label)
+
+        dashboard.add_widgets(
+            cw.GraphWidget(
+                title="Rejections and errors from the ALB (gateway 503 / 502 sit in Target 5XX)",
+                left=[
+                    alb_count("HTTPCode_Target_5XX_Count", "Target 5XX (gateway answered 503, 502, 504)"),
+                    alb_count("HTTPCode_ELB_5XX_Count", "ELB 5XX (ALB answered: no healthy target)"),
+                    alb_count("HTTPCode_Target_4XX_Count", "Target 4XX (400, 401, 429)"),
+                    alb_count("HTTPCode_Target_2XX_Count", "Target 2XX (served)"),
+                ],
+                width=24,
+            ),
+        )
+        dashboard.add_widgets(
+            cw.GraphWidget(
+                title="Inference: CPU and memory (% of the task; CPU near 100% = the 4 vCPU are the limit)",
+                left=[
+                    inf_service.metric_cpu_utilization(period=Duration.minutes(1), label="inference CPU"),
+                    inf_service.metric_memory_utilization(period=Duration.minutes(1), label="inference memory"),
+                ],
+                width=12,
+            ),
+            cw.GraphWidget(
+                title="Gateway and conversation service: CPU and memory",
+                left=[
+                    gw_service.metric_cpu_utilization(period=Duration.minutes(1), label="gateway CPU"),
+                    gw_service.metric_memory_utilization(period=Duration.minutes(1), label="gateway memory"),
+                    conv_service.metric_cpu_utilization(period=Duration.minutes(1), label="conversation CPU"),
+                    conv_service.metric_memory_utilization(period=Duration.minutes(1), label="conversation memory"),
+                ],
+                width=12,
+            ),
+        )
+        dashboard.add_widgets(
+            cw.GraphWidget(
+                title="Conversation database: CPU and connections",
+                left=[db.metric_cpu_utilization(period=Duration.minutes(1), label="DB CPU %")],
+                right=[db.metric_database_connections(period=Duration.minutes(1), label="DB connections")],
+                width=24,
+            ),
+        )
+
+        # Alarms only change a state shown in the console; no SNS topic, so nobody is notified.
+        # Missing data is "not breaching": an idle service sends no ALB or load data.
+        def make_alarm(alarm_id, metric, threshold, periods, description):
+            metric.create_alarm(
+                self,
+                alarm_id,
+                threshold=threshold,
+                evaluation_periods=periods,
+                datapoints_to_alarm=periods,
+                comparison_operator=cw.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+                treat_missing_data=cw.TreatMissingData.NOT_BREACHING,
+                alarm_description=description,
+            )
+
+        make_alarm("AlarmGateway5xx", alb_count("HTTPCode_Target_5XX_Count", "Target 5XX"), 10, 1,
+                   "Gateway answered 10 or more 5XX in one minute (503 overloaded, 502 upstream, 504 timeout).")
+        make_alarm("AlarmAlbNoTarget", alb_count("HTTPCode_ELB_5XX_Count", "ELB 5XX"), 1, 1,
+                   "The ALB itself answered 5XX: a service has no healthy target (task stopped or starting).")
+        make_alarm("AlarmInferenceCpu", inf_service.metric_cpu_utilization(period=Duration.minutes(1)), 90, 3,
+                   "Inference CPU at 90% or more for 3 minutes: the 4 vCPU are saturated (full load).")
+        make_alarm("AlarmInferenceMemory", inf_service.metric_memory_utilization(period=Duration.minutes(1)), 85, 3,
+                   "Inference memory at 85% or more for 3 minutes: the model and KV cache are near the 8 GB limit.")
+
         CfnOutput(self, "ConversationUrl", value="http://{}:8001".format(public_alb.load_balancer_dns_name))
         CfnOutput(self, "ApiKeysSecretName", value=design("api_keys_secret_name"))
 
