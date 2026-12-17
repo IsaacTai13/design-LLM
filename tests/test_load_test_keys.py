@@ -17,7 +17,7 @@ from tests.mock_llama import start_mock_llama
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "make_artillery_keys.py"
 EXAMPLE = ROOT / "api_keys.example.json"
-YAMLS = {"load-test.yml": (60, 30), "load-test-containment.yml": (240, 12)}
+YAMLS = {"load-test.yml": (60, 17), "load-test-containment.yml": (240, 12)}
 SCRUB = ("LOAD_TEST_API_KEYS", "API_KEYS_FILE", "QUOTA_TOKENS_PER_MIN", "GATEWAY_SLOTS", "MAX_QUEUE",
          "QUEUE_WAIT_MS", "TOKEN_COUNTER", "INFERENCE_URL", "INFERENCE_READ_TIMEOUT_S")
 
