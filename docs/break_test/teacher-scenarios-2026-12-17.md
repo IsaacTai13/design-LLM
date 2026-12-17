@@ -12,7 +12,7 @@
 | **E** ⭐ | 擴容延遲（加第二個模型 task） | **已完成** | 否（用 `aws ecs update-service`） | 會（見下方「副作用」） |
 | **C** | ALB idle timeout 15 秒 | **已完成** | 要（`alb_idle_timeout_s=15`，你已部署） | 否 |
 | **F** ⭐ | thinking 模式 | **已完成** | 要（`enable_thinking=true`，你已部署，只換 Gateway） | 否 |
-| B | 長 prompt 造成 head-of-line blocking | 尚未做 | 要（`inference_ctx=16384`） | 是 |
+| **B** | 長 prompt 造成 head-of-line blocking | **已完成**（改用 70 行的小一點的長 prompt） | 不用（預設設定就放得下） | 否 |
 | A 第二部分 | 只用 1 個 slot 重跑 | 尚未做 | 要（`inference_slots=1`） | 是 |
 
 ## Scenario D：安全過濾被繞過
@@ -139,10 +139,37 @@ CloudWatch 的 `HTTPCode_ELB_504_Count` 在 08:15 和 08:16 各 1 次，共 2 �
 - 如果沒有 256 上限、答案又夠長，thinking 會讓每筆請求長很多，同樣的到達速率會佔用更多 slot 時間。這部分這次沒有量（上限擋住了）。
 - 這項是老師的加分題，還原預設（thinking 關閉）要靠下一次部署。
 
+## Scenario B：長 prompt 造成 head-of-line blocking
+
+### 做法
+老師的長 prompt 約 2,900 個 token，但我們的 Gateway 只收 1,536 個 token（`max_input_tokens`），原本的腳本全部會被擋。我寫了副本 `scripts/break_tests/b_head_of_line.py`，長 prompt 從 150 行改成 70 行（約 1,370 個 token），其餘照老師的程式。這個大小放得進預設的 slot（8192 除以 4，每個 2,048 個 token），所以不需要 `inference_ctx=16384`，也沒有換模型 task。
+
+在這台機器上，單獨一個 1,200 到 1,500 個 token 的長 prompt，第一個字就要等 20.8 到 27.8 秒（60、70、75、80 行各試一次，`max_tokens=1`）。
+
+比較兩次 containment 測試（`load-test-containment.yml`，240 秒，12 個短請求，每筆 200 個 token）：
+1. 基準：只有短請求（08:56 到 09:00）。
+2. 加入長 prompt：同樣的短請求，第 30 秒起每 10 秒送一個長 prompt，共 6 個（09:01 到 09:05）。
+
+### 結果
+| 項目 | 基準（只有短請求） | 同時有長 prompt |
+|---|---|---|
+| 短請求結果 | 12 個全部 200 | 9 個 200、2 個 **504**（等 60 秒沒有第一個字）、1 個 **503** |
+| 短請求回應時間 | 11.5 到 16.0 秒（中位數 15.8 秒） | 最慢的成功回應第一個字等了 **49.9 秒**；兩個失敗的卡了 60 秒 |
+| 短請求第一個字（Gateway 日誌，已完成的請求） | 187 到 746 毫秒 | 中位數 699 毫秒，最大 49,871 毫秒 |
+
+長 prompt 本身（6 個）：1 個 200（第一個字等 40.2 秒）、1 個 **504**（60.5 秒）、4 個 **503**（0.6 秒，Gateway 的 slot 被佔滿所以直接拒絕）。
+
+### 結論
+- head-of-line blocking 確實發生：沒有長 prompt 時所有短請求都正常；加進 6 個長 prompt 之後，12 個短請求裡有 3 個失敗，最慢的成功請求等了近 50 秒才有第一個字。
+- 短請求的 median 沒變（699 毫秒對 700 毫秒左右），所以只看中位數看不出問題；要看最大值或失敗數（尾端延遲）。
+- Gateway 的 60 秒讀取上限把「卡很久」變成明確的 504，這對使用者來說是失敗，但比無限等待好。
+- 長 prompt 的 4 個 503 表示 Gateway 的 4 個 slot 在這段時間全被佔滿，保護機制有生效，而且是快速失敗（0.6 秒）。
+- 這個結果也支持老師的論點：用「每分鐘幾個請求」限流不夠，要用 token 限流。我們的額度是 token 制（每把 key 每分鐘 10,000 個 token），輸入上限 1,536 也限制了長 prompt 的大小；老師的 2,900 個 token 版本在我們的系統根本進不來。
+- 限制：只跑 1 次；prompt 比老師的小（1,370 對 2,900 個 token），所以老師版本的效果預期會更嚴重。
+
 ## 還沒做的項目（需要你先 deploy）
 | 老師的 | 指令（deploy 由你執行，我會先跑 `cdk diff` 確認） | 預期 |
 |---|---|---|
-| B | `python3 scripts/break_scenarios.py deploy B` | 短請求的第一個字變慢；會換模型 task |
 | A 第二部分 | `python3 scripts/break_scenarios.py deploy A` | 容量大降，collapse 後要排很久；會換模型 task |
 
 這些項目完成後，會補進這份報告。
