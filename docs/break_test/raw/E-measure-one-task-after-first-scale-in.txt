@@ -1,0 +1,22 @@
+Target: http://<ALB>  slots: 4  max_tokens: 200
+
+Warming up (first request may include model page-in)...
+Phase 1 - one request at a time:
+  requests ok / failed      : 3 / 0
+  output tokens (median)    : 200
+  TTFT ms (median)          : 187
+  tokens/s per request (med): 13.2
+  seconds per request (med) : 15.3
+
+Phase 2 - 4 requests at once (all slots busy):
+  requests ok / failed      : 4 / 0
+  output tokens (median)    : 200
+  TTFT ms (median)          : 727
+  tokens/s per request (med): 5.0
+  seconds per request (med) : 40.8
+
+Aggregate tokens/s at full load : 19.6
+Single-slot tokens/s            : 13.2
+Scaling efficiency              : 37% of perfect (4 slots x single)
+
+Little's Law with YOUR numbers (seconds per request at full load = 40.8s):

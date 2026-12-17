@@ -1,0 +1,12 @@
+t+   0.0s  start collapse test (artillery)
+t+   1.3s  desired=1 running=1 pending=0 targets=['healthy']
+t+  31.0s  update-service desired-count 2
+t+  33.2s  desired=2 running=1 pending=0 targets=['healthy']
+t+  37.5s  desired=2 running=1 pending=1 targets=['healthy']
+t+  84.8s  desired=2 running=1 pending=1 targets=['healthy', 'initial']
+t+  89.0s  desired=2 running=1 pending=1 targets=['healthy', 'healthy']
+t+  89.0s  SECOND TARGET HEALTHY, 57.0s after update-service
+t+  89.0s  artillery still running: False
+t+  89.0s  artillery finished
+--- measure with 2 tasks
+done
