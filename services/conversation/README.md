@@ -91,7 +91,30 @@ adds 30 small-talk turns so the fact no longer fits in the budget. Prints succes
 how often the fact was sent, recall, estimated input tokens and latency per strategy, and
 writes the raw rows to `eval/results/`. Use `FAKE_DELAY_S=0` on the fake gateway for fast runs.
 
-### Results (2026-12-16, real model)
+### Results on AWS (2026-12-16, deployed stack)
+
+The deployed stack (Person B's gateway, llama-server on Fargate, 4 vCPU, 4 slots, CPU only),
+`--long 30`, 10 keyword cases + 2 paraphrase cases, one run, requests sent one at a time.
+
+| Strategy | Keyword questions: fact sent | Keyword questions: recall | Paraphrased: recall | Est. input tokens (p50) | TTFT p50 | Total p50 |
+|---|---|---|---|---|---|---|
+| `recent` | 0% | 0% | 0% | ~1,450 | 0.76 s | 5.95 s |
+| `hybrid` | 100% | **100%** | 0% | ~1,480 | **19.8 s** | 20.2 s |
+
+- **Recall holds in the cloud**: 0% -> 100% for keyword questions, same as on the laptop.
+- **New cost found only on CPU: prompt caching.** llama-server reuses the work for a prompt
+  whose beginning matches the previous one. `hybrid` puts the recalled old turn at the
+  **start** of the history, so the beginning changes and the whole ~1,500-token prompt is
+  processed again (~20 s on 4 vCPUs). Evidence: the one `hybrid` request that recalled
+  nothing (`allergy-para`, so it sent the same messages as `recent`) had a TTFT of 0.23 s.
+- **Caveat**: the eval reuses the same small talk in every case, which makes `recent` hit the
+  cache unusually often (its first two requests, before the cache was warm, took ~20 s too).
+  In a real chat that is over budget, `recent` also drops the oldest turn from the front on
+  every question, which changes the beginning as well. So the real gap is smaller than this
+  table shows; measuring it on real multi-turn chats is future work.
+- Raw rows: `eval/results/` (git-ignored).
+
+### Results on a laptop (2026-12-16, real model)
 
 Teacher's W12 gateway + Qwen3.5-2B Q4_K_M on llama.cpp, on a MacBook (not AWS), 10 keyword
 cases + 2 paraphrase cases, each run twice. "Recall" = the answer contains the fact.
@@ -112,7 +135,8 @@ cases + 2 paraphrase cases, each run twice. "Recall" = the answer contains the f
   is dense retrieval (embeddings); only `app/memory.py` would change. We did not add it
   now because it needs an embedding model somewhere (a bigger container, more memory, or a
   new AWS service), which would change the deployment right before the demo.
-- Latency numbers from a laptop are not meaningful and are not reported here.
+- Latency numbers from a laptop are not meaningful (Metal GPU) and are not reported here;
+  see the AWS results above.
 
 ## Environment variables (環境變數)
 
