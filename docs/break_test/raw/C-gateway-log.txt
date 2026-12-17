@@ -1,0 +1,6 @@
+{"event": "request_complete", "status": 499, "user_id": "open-loadtest", "stream": false, "output_tokens": 187, "thinking_tokens": 0, "ttft_ms": 884.8, "total_ms": 15049.5, "tokens_per_second": 13.2, "component": "gateway", "ts": 1797513356.83}
+{"event": "client_disconnected", "stream": false, "user_id": "open-loadtest", "tokens_received": 187, "component": "gateway", "ts": 1797513356.83}
+{"event": "request_complete", "status": 499, "user_id": "open-loadtest", "stream": false, "output_tokens": 194, "thinking_tokens": 0, "ttft_ms": 198.4, "total_ms": 15047.6, "tokens_per_second": 13.06, "component": "gateway", "ts": 1797513371.866}
+{"event": "client_disconnected", "stream": false, "user_id": "open-loadtest", "tokens_received": 194, "component": "gateway", "ts": 1797513371.866}
+{"event": "request_complete", "status": 200, "user_id": "open-loadtest", "stream": true, "output_tokens": 256, "thinking_tokens": 0, "ttft_ms": 191.4, "total_ms": 19693.6, "tokens_per_second": 13.13, "component": "gateway", "ts": 1797513391.666}
+{"event": "request_complete", "status": 200, "user_id": "open-loadtest", "stream": true, "output_tokens": 256, "thinking_tokens": 0, "ttft_ms": 188.1, "total_ms": 19602.8, "tokens_per_second": 13.19, "component": "gateway", "ts": 1797513411.313}

@@ -10,7 +10,7 @@
 | A 第一部分 | 4 個 slot 的 containment 和 collapse | 已完成（見 `docs/calibration/aws-rerun-2026-12-17.md`） | 否 | 否 |
 | **D** | 安全過濾被繞過（prompt injection） | **已完成** | 否 | 否 |
 | **E** ⭐ | 擴容延遲（加第二個模型 task） | **已完成** | 否（用 `aws ecs update-service`） | 會（見下方「副作用」） |
-| C | ALB idle timeout 15 秒 | 尚未做 | 要（`alb_idle_timeout_s=15`） | 否 |
+| **C** | ALB idle timeout 15 秒 | **已完成** | 要（`alb_idle_timeout_s=15`，你已部署） | 否 |
 | F ⭐ | thinking 模式 | 尚未做 | 要（`enable_thinking=true`，只換 Gateway） | 否 |
 | B | 長 prompt 造成 head-of-line blocking | 尚未做 | 要（`inference_ctx=16384`） | 是 |
 | A 第二部分 | 只用 1 個 slot 重跑 | 尚未做 | 要（`inference_slots=1`） | 是 |
@@ -58,7 +58,8 @@
 
 ### 結論
 - 擴容大約要 1 分鐘，而我們的 collapse 突發只有 60 秒，所以靠 CloudWatch 警報再擴容，趕不上這種突發；警報本身還要再等 1 到 3 分鐘才會觸發（推測，沒有實測）。
-- 加模型 task 不會增加 Gateway 的 slot（固定 4 個，是 Gateway 的設定）。只加 task 時，額度和排隊容量不變。
+- 「slot」有兩種：每個模型 task 的 llama-server 有 4 個（`inference_slots`，兩個 task 共 8 個），但 Gateway 只放行 `GATEWAY_SLOTS` 個請求進去（`gateway_slots`，我們設 4，寫在 `cdk/stack.py`，不會自己跟著 task 數量變）。所以只加模型 task 時，同時工作的請求還是 4 個，增加的是速度，不是名額，額度和排隊容量也不變。要真的翻倍，要同時設 `inference_count=2` 和 `gateway_slots=8`（沒有測過）。
+- 想讓 Gateway 自動跟上有兩種做法：部署時自動算 `inference_count × inference_slots`（只改 `cdk/stack.py`，但無法配合執行中的自動擴容）；或 Gateway 執行中偵測健康的 task 數（要改 Gateway 程式，還要給 AWS 查詢權限，沒有做，也沒有查文件驗證可行性）。我們決定保持現狀，把它寫進簡報的 Next steps。
 - 有兩個 task 時的速度（第一次，對照組是同一天先前的單 task 測量）：4 個請求同時進來，每筆 22.2 秒（單 task 時 27.2 秒），整體每秒 36.0 個 token（單 task 29.4），容量約 0.18 筆／秒（單 task 0.147），只多約 22%，沒有到 2 倍。原因沒有驗證：新 task 落在比較慢的機器上（見下），而且負載平衡分配不一定平均。
 
 ### 副作用：縮回 1 個 task 時，ECS 關掉的是舊的（快的）那個
@@ -74,10 +75,38 @@
 1. 縮回 task 時不能指定關哪一個。如果舊 task 是快的，縮回後系統反而更慢。
 2. 要追求穩定的容量數字，需要把測量和部署綁在一起（部署完立刻量），不能沿用前一天的。
 
+## Scenario C：ALB idle timeout 15 秒
+
+### 做法
+`cdk deploy -c alb_idle_timeout_s=15`（兩個 ALB 都從 60 秒改成 15 秒，用 AWS 查詢確認；`cdk diff` 只有這兩個項目，沒有任何 task 被取代）。然後送出同一篇長文：兩個非串流、兩個串流。
+
+老師的腳本 `run C` 要求 `max_tokens=512`，但我們的 Gateway 上限是 256，第一次執行 4 個請求全部回 400（`raw/C-first-attempt-teacher-script-400.txt`）。所以我寫了一份副本 `scripts/break_tests/c_idle_timeout.py`，只把 `max_tokens` 改成 256，其餘邏輯相同。
+
+### 結果（08:15）
+| 請求 | 狀態 | 時間 |
+|---|---|---|
+| 非串流 #1 | **504** | 15.1 秒 |
+| 非串流 #2 | **504** | 15.2 秒 |
+| 串流 #1 | 200 | 第一個字 0.2 秒，共 19.7 秒，最後事件 `done` |
+| 串流 #2 | 200 | 第一個字 0.2 秒，共 19.6 秒，最後事件 `done` |
+
+CloudWatch 的 `HTTPCode_ELB_504_Count` 在 08:15 和 08:16 各 1 次，共 2 次，和兩個非串流請求吻合。
+
+### 和老師預期不同的地方：誰付了代價
+老師預期：ALB 回 504 後，Gateway 不知道客戶端已離開，模型會繼續算完，日誌裡是 `status 200, stream false`。
+
+我們的 Gateway 日誌（`raw/C-gateway-log.txt`）：兩個非串流請求都記成 `status 499`（客戶端已關閉）和 `client_disconnected`，總時間 15.05 秒，已產生的 token 是 187 和 194（上限 256）。也就是說 Gateway 偵測到斷線後取消了生成，沒有算完。浪費的只有斷線前那約 15 秒的算力，而不是整個答案。
+- 這個差別在 256 token 的答案上不大（完整要約 19.7 秒，省下約 4.6 秒）；答案越長省得越多（老師的 512 token 版本，完整要約 40 秒）。
+
+### 結論
+- 對 LLM 服務來說，串流同時是 keep-alive：只要一直有 byte，就不會被 idle timeout 切掉。非串流的長答案在 timeout 較短的路徑上必定失敗。
+- 我們的 `run_unless_disconnected` 讓斷線後不會白算到底，這是核心 Gateway 沒有的行為。
+- 限制：這個測試要在「慢」的機器上才成立（目前約 13 token/秒，256 token 要 19.7 秒）。在快機器上 256 token 約 11 秒，不到 15 秒，非串流也會成功。
+- 結束後 ALB timeout 要還原成 60 秒：下一次 deploy（F 或預設值）會自動還原。
+
 ## 還沒做的項目（需要你先 deploy）
 | 老師的 | 指令（deploy 由你執行，我會先跑 `cdk diff` 確認） | 預期 |
 |---|---|---|
-| C | `python3 scripts/break_scenarios.py deploy C` | 非串流 504，串流 200；我們的 Gateway 會偵測斷線，可能不會白算 |
 | F | `python3 scripts/break_scenarios.py deploy F` | 每筆請求的 token 變多 |
 | B | `python3 scripts/break_scenarios.py deploy B` | 短請求的第一個字變慢；會換模型 task |
 | A 第二部分 | `python3 scripts/break_scenarios.py deploy A` | 容量大降，collapse 後要排很久；會換模型 task |
