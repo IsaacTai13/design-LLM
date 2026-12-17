@@ -212,15 +212,9 @@ CloudWatch：`SlotsBusy`（Gateway 的指標，命名空間 `INFO7375/LLM`，維
 ### 結論
 - 每個請求沒有變慢（15.8 秒，和 4 個 slot 的單筆差不多），但整體容量下降約三分之一，是「排隊更久才開始」，不是「每筆變慢」。
 - 4 個 slot 時，滿載每筆要 42.7 秒（四個搶同樣 4 個 CPU）；1 個 slot 每筆 15.8 秒，但一次只能做一筆。
-- collapse 的 503 數量（22 個）和 4 個 slot 時一樣，因為擋人的是 Gateway 的名額（4 個）；差別在放進去的請求：1 個 slot 時，Gateway 放進去的 4 個要在模型前面排隊，第 4 個要等約 63 秒，超過 ALB 的 60 秒 idle timeout，所以出現 2 個 504，成功的也只剩 6 個。
+- collapse 的 503 數量（22 個）和 4 個 slot 時一樣，因為擋人的是 Gateway 的名額（4 個）；差別在放進去的請求：1 個 slot 時，Gateway 放進去的 4 個要在模型前面排隊，第 4 個要等約 63 秒（4 乘以 15.8 秒，推算，沒有逐筆驗證），超過 ALB 的 60 秒 idle timeout，所以出現 2 個 504，成功的也只剩 6 個。
 - 這是 Scenario A 的典型特徵：`SlotsBusy` 固定在 1、`RequestsQueued` 往上，CPU 並不忙，但大家都在等。
 - 限制：只跑 1 次，機器是慢的那種（約 13 token／秒）；老師預期的「0.065 筆／秒」（Intel 機器）和我們的 0.063 很接近。
 
 ## 最後一步（還原）
 所有測試完成後，要用不加任何 `-c` 的 `cdk deploy` 還原預設（`inference_slots` 回到 4），這次會再換一次模型 task，之後要重新量容量，更新給 TA 的檔案和簡報。
-
-| 老師的 | 指令（deploy 由你執行，我會先跑 `cdk diff` 確認） | 預期 |
-|---|---|---|
-| A 第二部分 | `python3 scripts/break_scenarios.py deploy A` | 容量大降，collapse 後要排很久；會換模型 task |
-
-這些項目完成後，會補進這份報告。
