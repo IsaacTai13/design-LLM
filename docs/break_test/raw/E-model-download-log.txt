@@ -1,0 +1,1 @@
+{"event": "download_complete", "bytes": 1280835840, "download_seconds": 3.2, "mb_per_second": 396.0, "component": "model_fetcher"}

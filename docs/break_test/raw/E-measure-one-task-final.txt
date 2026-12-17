@@ -1,0 +1,16 @@
+Phase 1 - one request at a time:
+  requests ok / failed      : 3 / 0
+  output tokens (median)    : 200
+  TTFT ms (median)          : 191
+  tokens/s per request (med): 13.3
+  seconds per request (med) : 15.4
+
+Phase 2 - 4 requests at once (all slots busy):
+  requests ok / failed      : 4 / 0
+  output tokens (median)    : 200
+  TTFT ms (median)          : 1514
+  tokens/s per request (med): 4.9
+  seconds per request (med) : 42.7
+
+Aggregate tokens/s at full load : 18.6
+Single-slot tokens/s            : 13.3

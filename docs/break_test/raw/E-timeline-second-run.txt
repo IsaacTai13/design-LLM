@@ -1,0 +1,10 @@
+t+   0.0s  start collapse test (artillery)
+t+   1.2s  desired=1 running=1 pending=0 targets=['healthy']
+t+  34.0s  update-service desired-count 2
+t+  36.2s  desired=2 running=1 pending=0 targets=['healthy']
+t+  40.4s  desired=2 running=1 pending=1 targets=['healthy']
+t+  97.7s  desired=2 running=1 pending=1 targets=['healthy', 'healthy']
+t+  97.7s  SECOND TARGET HEALTHY, 62.8s after update-service
+t+  97.7s  artillery still running: False
+t+  97.7s  artillery finished, exit code 0
+t+  97.7s  SAFETY: desired-count back to 1
