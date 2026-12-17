@@ -583,6 +583,19 @@ function setBusy(busy) {
   $("stop-button").disabled = !busy;
 }
 
+// A random id for each new question (the server uses it to ignore duplicates).
+// crypto.randomUUID() exists only on "secure" pages (https or localhost). The
+// deployed site is plain http on the load balancer's address, where it is
+// missing, so we fall back to crypto.getRandomValues(), which works everywhere.
+function newMessageId() {
+  if (window.crypto && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;   // version 4
+  b[8] = (b[8] & 0x3f) | 0x80;   // variant
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return h.slice(0, 8) + "-" + h.slice(8, 12) + "-" + h.slice(12, 16) + "-" + h.slice(16, 20) + "-" + h.slice(20);
+}
+
 // The message box grows with its text, up to a limit.
 function autoGrow() {
   const box = $("input");
@@ -600,7 +613,7 @@ async function sendMessage(text, clientMsgId) {
   } catch (err) { handleError(err); return; }
 
   const conversationId = currentConversationId;
-  clientMsgId = clientMsgId || crypto.randomUUID();   // new question -> new id
+  clientMsgId = clientMsgId || newMessageId();   // new question -> new id
 
   // 1. Show the question and an empty answer RIGHT AWAY (spec: react within 100 ms).
   if ($("messages").querySelector(".empty")) $("messages").innerHTML = "";
