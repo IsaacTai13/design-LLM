@@ -1,13 +1,15 @@
-# COLLAPSE test. Arrival rate chosen to EXCEED inference capacity.
+# COLLAPSE test (the teacher's version: 60 s, 30 arrivals). Arrival rate chosen to EXCEED
+# inference capacity.
 #
 # Measured on Fargate (4 vCPU, 4 slots, Qwen3.5-2B Q4_K_M, 200-token answers),
 # average of 3 runs on 2026-12-16:
 #   max sustainable rate = 4 slots / 41.4 s = 0.097 requests/s
 #
-# 17 arrivals over 60 s = 0.28 requests/s, about 2.9x capacity.
-# Measured on the deployed stack: 8 x 200 (26-44 s each) and 9 x 503 (0.52-0.62 s),
-# no 401/429/504, busy 0 and queued 0 right after. In 60 s each of the 4 slots
-# serves about two requests; every request that finds no slot within 500 ms is refused.
+# 30 arrivals over 60 s = 0.5 requests/s, about 5.2x capacity.
+# Measured on the deployed stack: 8 x 200 (17.8-44.2 s each) and 22 x 503 (0.52-0.62 s),
+# no 401/429/504, busy 0 and queued 0 right after. In 60 s each of the 4 slots serves
+# about two requests; every request that finds no slot within 500 ms is refused.
+# (The 17-arrival spec we gave the TA gave 8 x 200 and 9 x 503.)
 #
 # Run: artillery run --target http://$ALB_DNS load-test/load-test.yml
 config:
@@ -17,7 +19,7 @@ config:
   phases:
     - name: "collapse"
       duration: 60
-      arrivalCount: 17
+      arrivalCount: 30
   # keys.csv is git-ignored; write it first with scripts/make_artillery_keys.py
   # (LOAD_TEST_API_KEYS=k1,k2,... or --keys-file api_keys.json). Each virtual user
   # takes the next row, so the keys are used in turn.
