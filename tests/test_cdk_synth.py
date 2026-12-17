@@ -131,3 +131,23 @@ def test_circuit_breaker_only_on_our_service(template):
 def test_gateway_count_must_be_one():
     with pytest.raises(Exception, match="gateway_count"):
         _synth(gateway_count="2")
+
+
+def test_monitoring_additions_are_only_dashboard_and_alarms(template):
+    # Four alarms, none of them notifies anyone (no AlarmActions): they only show a state in the console.
+    alarms = template.find_resources("AWS::CloudWatch::Alarm")
+    assert len(alarms) == 4
+    for alarm in alarms.values():
+        assert "AlarmActions" not in alarm["Properties"]
+        assert alarm["Properties"]["TreatMissingData"] == "notBreaching"
+    # A metric with a label is written as a metric query, so look for the names in the alarm text.
+    text = json.dumps(alarms)
+    for name in ("HTTPCode_Target_5XX_Count", "HTTPCode_ELB_5XX_Count", "CPUUtilization", "MemoryUtilization"):
+        assert name in text, name
+
+
+def test_dashboard_shows_errors_cpu_memory_and_database(template):
+    body = json.dumps(template.find_resources("AWS::CloudWatch::Dashboard"))
+    for needle in ("HTTPCode_Target_5XX_Count", "HTTPCode_ELB_5XX_Count", "CPUUtilization", "MemoryUtilization",
+                   "AWS/RDS", "DatabaseConnections", "gateway CPU", "conversation memory"):
+        assert needle in body, needle
