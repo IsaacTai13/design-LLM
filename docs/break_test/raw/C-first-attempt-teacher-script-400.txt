@@ -1,0 +1,4 @@
+non-stream #1: status=400 after 0.2s
+non-stream #2: status=400 after 0.0s
+stream     #1: status=400 first_byte=-1.0s total=0.0s final_event=none (connection cut)
+stream     #2: status=400 first_byte=-1.0s total=0.0s final_event=none (connection cut)
