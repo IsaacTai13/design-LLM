@@ -42,7 +42,7 @@
 ## Scenario E：擴容延遲
 
 ### 做法
-在跑 collapse 測試（`load-test/load-test.yml`，60 秒、30 個請求）時，第 30 秒左右把推論服務的 `desired-count` 從 1 改成 2，每 3 秒記錄 ECS 的 running／pending 數量和內部 ALB target group 的健康狀態，直到第二個 target 變成 `healthy`。腳本是 `scripts/break_tests/e_scale_out.py`，結束時一定會把數量改回 1。
+在跑 collapse 測試（`load-test/load-test.yml`，60 秒、30 個請求）時，第 30 秒左右把推論服務的 `desired-count` 從 1 改成 2，每 3 秒記錄 ECS 的 running／pending 數量和內部 ALB target group 的健康狀態，直到第二個 target 變成 `healthy`。每次測試都是手動指令，不是專案程式（專案規則 F10：程式碼不執行 `aws` 或 `cdk deploy`），做法見下方「Scenario E 的手動步驟」。每次測完用 `aws ecs update-service ... --desired-count 1` 縮回 1 個 task。
 
 ### 結果
 | 量到的項目 | 第一次 | 第二次 |
@@ -73,6 +73,26 @@
 ### 教訓
 1. 縮回 task 時不能指定關哪一個。如果舊 task 是快的，縮回後系統反而更慢。
 2. 要追求穩定的容量數字，需要把測量和部署綁在一起（部署完立刻量），不能沿用前一天的。
+
+### Scenario E 的手動步驟（這次實際用的）
+```bash
+# 變數：叢集、推論服務、內部 ALB 的 target group（ARN）
+export CLUSTER=<ClusterName>  SERVICE=<InferenceServiceName>  TG=<internal-target-group-arn>
+
+# 1. 開 collapse 測試（60 秒，30 個請求），在另一個終端機
+artillery run --target http://$ALB_DNS --output e-artillery.json load-test/load-test.yml
+
+# 2. 約 30 秒後，把推論服務加到 2 個 task，並記下時間
+aws ecs update-service --cluster $CLUSTER --service $SERVICE --desired-count 2
+
+# 3. 每 3 秒看一次，直到第二個 target 變成 healthy
+aws ecs describe-services --cluster $CLUSTER --services $SERVICE --query 'services[0].[desiredCount,runningCount,pendingCount]'
+aws elbv2 describe-target-health --target-group-arn $TG --query 'TargetHealthDescriptions[].TargetHealth.State'
+
+# 4. 測完縮回 1 個 task
+aws ecs update-service --cluster $CLUSTER --service $SERVICE --desired-count 1
+```
+模型下載時間：在推論服務的 CloudWatch 日誌群組找 `download_seconds`。
 
 ## Scenario C：ALB idle timeout 15 秒
 
