@@ -1,0 +1,8 @@
+Long prompt: 2619 characters, chars/4 estimate 654 tokens; real count is about 1370 tokens.
+Prompts: unique per request (run id 53d10cb0)
+long #02: status=503 ttft_ms=None wall=0.6s
+long #03: status=503 ttft_ms=None wall=0.6s
+long #04: status=503 ttft_ms=None wall=0.6s
+long #05: status=503 ttft_ms=None wall=0.6s
+long #00: status=504 ttft_ms=None wall=60.5s
+long #01: status=200 ttft_ms=40238.8 wall=54.4s
