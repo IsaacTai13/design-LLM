@@ -56,7 +56,13 @@ def has_git():
 def test_layout():
     assert len(copied()) == 22
     assert [f for f in copied() if not (ROOT / f).is_file()] == []
-    assert not os.path.lexists(ROOT / CONTEXT_FILE)
+    # `cdk deploy` writes this cache file next to the app, so it may exist on a machine that
+    # deployed; what must hold is that the repo does not ship it (it is git-ignored).
+    if has_git():
+        tracked = subprocess.run(["git", "ls-files", CONTEXT_FILE], cwd=ROOT, capture_output=True, text=True, check=True)
+        assert tracked.stdout.strip() == ""
+    else:
+        assert not os.path.lexists(ROOT / CONTEXT_FILE)
     assert not os.path.lexists(ROOT / "design-LLM")
 
 
