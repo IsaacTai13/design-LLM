@@ -11,7 +11,7 @@
 | **D** | 安全過濾被繞過（prompt injection） | **已完成** | 否 | 否 |
 | **E** ⭐ | 擴容延遲（加第二個模型 task） | **已完成** | 否（用 `aws ecs update-service`） | 會（見下方「副作用」） |
 | **C** | ALB idle timeout 15 秒 | **已完成** | 要（`alb_idle_timeout_s=15`，你已部署） | 否 |
-| F ⭐ | thinking 模式 | 尚未做 | 要（`enable_thinking=true`，只換 Gateway） | 否 |
+| **F** ⭐ | thinking 模式 | **已完成** | 要（`enable_thinking=true`，你已部署，只換 Gateway） | 否 |
 | B | 長 prompt 造成 head-of-line blocking | 尚未做 | 要（`inference_ctx=16384`） | 是 |
 | A 第二部分 | 只用 1 個 slot 重跑 | 尚未做 | 要（`inference_slots=1`） | 是 |
 
@@ -98,16 +98,50 @@ CloudWatch 的 `HTTPCode_ELB_504_Count` 在 08:15 和 08:16 各 1 次，共 2 �
 我們的 Gateway 日誌（`raw/C-gateway-log.txt`）：兩個非串流請求都記成 `status 499`（客戶端已關閉）和 `client_disconnected`，總時間 15.05 秒，已產生的 token 是 187 和 194（上限 256）。也就是說 Gateway 偵測到斷線後取消了生成，沒有算完。浪費的只有斷線前那約 15 秒的算力，而不是整個答案。
 - 這個差別在 256 token 的答案上不大（完整要約 19.7 秒，省下約 4.6 秒）；答案越長省得越多（老師的 512 token 版本，完整要約 40 秒）。
 
+### 可觀測性：只看 Gateway 的指標會誤判
+同一段時間的 CloudWatch 警報紀錄（今天 08:00 到 09:30，本地時間）：
+| 警報 | 條件 | 狀態變化 |
+|---|---|---|
+| `AlarmGateway5xx`（Gateway 自己回的 5XX ≥ 10 筆／分鐘） | 看 Gateway 回的錯誤 | C 的時段**沒有觸發**（它在 07:48 和 08:03 因為 E 的 collapse 測試觸發過） |
+| `AlarmAlbNoTarget`（ALB 自己回的 5XX ≥ 1 筆） | 看負載平衡器回的錯誤 | **08:18:09 進入 ALARM**，08:25:09 恢復 OK |
+
+- 原因：兩個 504 是 ALB 在 15 秒時自己產生的，Gateway 沒有回任何錯誤（它只記了 499，客戶端已離開），所以只看 Gateway 的指標和警報，會以為系統正常，但使用者其實拿到錯誤。只有 ALB 層的面板和警報看得到。我們新增的 ALB 面板與 `AlarmAlbNoTarget` 就是為了這個。
+- 範圍要說準：受影響的是「非串流的長答案」，串流請求完全正常，不是所有使用者都用不了。
+- 時間限制：`AlarmAlbNoTarget` 的 ALARM 持續到 08:25，因為接著部署 F 時 Gateway 被換掉，ALB 又回了一些 503（我沒有分開記錄這兩段）。可以確定歸因於 C 的只有 08:18:09 進入 ALARM 這一次。
+- 之前的 B5（我們自己的測試，停掉 Gateway）也是同一個道理：ALB 回了 26 和 28 筆 5XX，而 Gateway 已經沒有在送任何指標。
+
 ### 結論
 - 對 LLM 服務來說，串流同時是 keep-alive：只要一直有 byte，就不會被 idle timeout 切掉。非串流的長答案在 timeout 較短的路徑上必定失敗。
 - 我們的 `run_unless_disconnected` 讓斷線後不會白算到底，這是核心 Gateway 沒有的行為。
 - 限制：這個測試要在「慢」的機器上才成立（目前約 13 token/秒，256 token 要 19.7 秒）。在快機器上 256 token 約 11 秒，不到 15 秒，非串流也會成功。
 - 結束後 ALB timeout 要還原成 60 秒：下一次 deploy（F 或預設值）會自動還原。
 
+## Scenario F：thinking 模式
+
+### 做法
+`cdk deploy -c enable_thinking=true`（`cdk diff` 只有 Gateway 的 `ENABLE_THINKING` 從 false 變 true，ALB timeout 同時還原成 60 秒；用 `/debug/config` 確認 `enable_thinking: true`）。先送兩個單筆請求（`max_tokens=200`，非串流），再跑 `load-test/load-test-containment.yml`（240 秒、12 個請求，08:26 開始），然後從 Gateway 日誌讀 `thinking_tokens`。
+
+### 結果
+| 項目 | thinking 開啟（今天） | thinking 關閉（同一台模型機器，剛才量的） |
+|---|---|---|
+| containment 結果 | 12 個全部 200 | 12 個全部 200（早上的快機器，6.45 到 9.11 秒） |
+| 每筆時間 | 15.6 到 16.3 秒（中位數 15.8 秒） | 單筆 200 個 token 約 15.4 秒（`measure_throughput.py`，13.3 token／秒） |
+| 每筆輸出 token | 200（全部用完） | 200 |
+| 其中思考 token（`thinking_tokens`） | 189 到 200，中位數 192（約 96%） | 0 |
+| 使用者看到的答案 | 兩個單筆測試的 `text` 都是空字串 | 有內容 |
+
+（14 筆日誌 = 2 個單筆測試加 12 個 containment 請求，原始資料在 `raw/F-gateway-log.txt`。thinking 關閉的比較值取自同一台模型機器上的 `measure_throughput.py`，不是同一個 load test；要完整的同機器比較，需要在關閉 thinking 後重跑一次 containment。）
+
+### 結論
+- 時間幾乎沒變，是因為 `max_tokens=200` 把每筆請求的長度鎖住了：slot 佔用的時間（slot-seconds）一樣，約 15.8 秒。
+- 但是約 96% 的 token 被拿去思考，最後給使用者的字只剩幾個甚至沒有：連「法國的首都是哪裡」這種簡單問題也用掉 200 個 token 在思考，答案是空字串。
+- 老師預期的是「每筆請求的 slot 時間變很多倍」。在我們的系統裡 Gateway 把輸出限制在 256 個 token，這個上限擋住了時間暴增，但沒有擋住「答案變空」，所以我們的傷害是品質，不是容量。
+- 如果沒有 256 上限、答案又夠長，thinking 會讓每筆請求長很多，同樣的到達速率會佔用更多 slot 時間。這部分這次沒有量（上限擋住了）。
+- 這項是老師的加分題，還原預設（thinking 關閉）要靠下一次部署。
+
 ## 還沒做的項目（需要你先 deploy）
 | 老師的 | 指令（deploy 由你執行，我會先跑 `cdk diff` 確認） | 預期 |
 |---|---|---|
-| F | `python3 scripts/break_scenarios.py deploy F` | 每筆請求的 token 變多 |
 | B | `python3 scripts/break_scenarios.py deploy B` | 短請求的第一個字變慢；會換模型 task |
 | A 第二部分 | `python3 scripts/break_scenarios.py deploy A` | 容量大降，collapse 後要排很久；會換模型 task |
 
