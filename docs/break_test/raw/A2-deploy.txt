@@ -1,0 +1,63 @@
+[WARNING] aws-cdk-lib.aws_ecs.ClusterProps#containerInsights is deprecated, and will be removed in the next major release.
+  See {@link containerInsightsV2 }
+/private/var/folders/6t/vz3wfh4s37g8z0zpnyhtv78h0000gn/T/tmp5oegnldk/lib/program.js:1:64029
+WARNING Enable the 'circuitBreaker' property to trigger a quicker deployment failure if tasks are failing to start up (without this setting deployments may take up to 3 hours to fail). (Construct Annotations)
+   LlmServingStack/InferenceService
+   Acknowledge with 'Annotation::@aws-cdk/aws-ecs:shouldUseCircuitBreaker'
+
+/private/var/folders/6t/vz3wfh4s37g8z0zpnyhtv78h0000gn/T/tmp5oegnldk/lib/program.js:1:64029
+WARNING Enable the 'circuitBreaker' property to trigger a quicker deployment failure if tasks are failing to start up (without this setting deployments may take up to 3 hours to fail). (Construct Annotations)
+   LlmServingStack/GatewayService
+   Acknowledge with 'Annotation::@aws-cdk/aws-ecs:shouldUseCircuitBreaker'
+
+/private/var/folders/6t/vz3wfh4s37g8z0zpnyhtv78h0000gn/T/tmp5oegnldk/lib/program.js:1:64029
+WARNING minHealthyPercent has not been configured so the default value of 50% is used. The number of running tasks will decrease below the desired count during deployments etc. See https://github.com/aws/aws-cdk/issues/31705 (Construct Annotations)
+   LlmServingStack/InferenceService
+   Acknowledge with 'Annotation::@aws-cdk/aws-ecs:minHealthyPercent'
+
+/private/var/folders/6t/vz3wfh4s37g8z0zpnyhtv78h0000gn/T/tmp5oegnldk/lib/program.js:1:64029
+WARNING minHealthyPercent has not been configured so the default value of 50% is used. The number of running tasks will decrease below the desired count during deployments etc. See https://github.com/aws/aws-cdk/issues/31705 (Construct Annotations)
+   LlmServingStack/GatewayService
+   Acknowledge with 'Annotation::@aws-cdk/aws-ecs:minHealthyPercent'
+
+/private/var/folders/6t/vz3wfh4s37g8z0zpnyhtv78h0000gn/T/tmp5oegnldk/lib/program.js:1:64029
+WARNING minHealthyPercent has not been configured so the default value of 50% is used. The number of running tasks will decrease below the desired count during deployments etc. See https://github.com/aws/aws-cdk/issues/31705 (Construct Annotations)
+   LlmServingStack/ConversationService
+   Acknowledge with 'Annotation::@aws-cdk/aws-ecs:minHealthyPercent'
+
+✨  Synthesis time: 4.6s
+
+LlmServingStack: start: Building LlmServingStack Template
+LlmServingStack: success: Built LlmServingStack Template
+LlmServingStack: start: Publishing LlmServingStack Template (417598114029-us-east-1-ae8b14a8)
+LlmServingStack: success: Published LlmServingStack Template (417598114029-us-east-1-ae8b14a8)
+LlmServingStack: creating CloudFormation changeset...
+LlmServingStack: deploying... [1/1]
+LlmServingStack | 0/4 | 9:07:24 AM | UPDATE_IN_PROGRESS      | AWS::CloudFormation::Stack                  | LlmServingStack User Initiated
+LlmServingStack | 0/4 | 9:07:30 AM | UPDATE_IN_PROGRESS      | AWS::ECS::TaskDefinition                    | InferenceTask (InferenceTask616DD72C) Requested update requires the creation of a new physical resource; hence creating one.
+LlmServingStack | 0/4 | 9:07:31 AM | UPDATE_IN_PROGRESS      | AWS::ECS::TaskDefinition                    | InferenceTask (InferenceTask616DD72C) Resource creation Initiated
+LlmServingStack | 1/4 | 9:07:32 AM | UPDATE_COMPLETE         | AWS::ECS::TaskDefinition                    | InferenceTask (InferenceTask616DD72C) 
+LlmServingStack | 1/4 | 9:07:34 AM | UPDATE_IN_PROGRESS      | AWS::ECS::Service                           | InferenceService/Service (InferenceService1C7A7625) 
+LlmServingStack | 2/4 | 9:10:17 AM | UPDATE_COMPLETE         | AWS::ECS::Service                           | InferenceService/Service (InferenceService1C7A7625) 
+LlmServingStack | 3/4 | 9:10:23 AM | UPDATE_COMPLETE_CLEANUP | AWS::CloudFormation::Stack                  | LlmServingStack 
+LlmServingStack | 3/4 | 9:10:24 AM | DELETE_IN_PROGRESS      | AWS::ECS::TaskDefinition                    | InferenceTask (InferenceTask616DD72C) 
+LlmServingStack | 2/4 | 9:10:25 AM | DELETE_COMPLETE         | AWS::ECS::TaskDefinition                    | InferenceTask (InferenceTask616DD72C) 
+LlmServingStack | 2/4 | 9:10:25 AM | UPDATE_COMPLETE         | AWS::CloudFormation::Stack                  | LlmServingStack 
+
+✅  LlmServingStack
+
+✨  Deployment time: 184.09s
+
+Outputs:
+LlmServingStack.ApiKeysSecretName = design-llm/api-keys
+LlmServingStack.ClusterName = LlmServingStack-ClusterEB0386A7-v9MmsKImK9Ru
+LlmServingStack.ConversationUrl = http://<ALB>:8001
+LlmServingStack.DashboardUrl = https://us-east-1.console.aws.amazon.com/cloudwatch/home?region=us-east-1#dashboards:name=info7375-llm-serving
+LlmServingStack.GatewayServiceName = LlmServingStack-GatewayService20F4B805-IAfUK7EARJOj
+LlmServingStack.InferenceServiceName = LlmServingStack-InferenceService1C7A7625-qewBFuyrSafJ
+LlmServingStack.PublicAlbDns = <ALB>
+Stack ARN:
+arn:aws:cloudformation:us-east-1:417598114029:stack/LlmServingStack/438011b0-f9a6-11f1-8adf-0affcaee7ba3
+
+✨  Total time: 208.91s
+
